@@ -1,1322 +1,3073 @@
+-- DW V17 | VICK + BASSIE | MIDNIGHT UI
+-- BASE: V16, com ESP de itens amarelos sempre ligado.
+-- INTERFACE: painel azul-marinho/azul-gelo, tres abas, arrastavel,
+-- minimizado em quadradinho 44x44 arrastavel.
+-- CONTROLES: todos os ON/OFF exclusivamente na interface (SEM HOTKEYS).
+-- Clique no mini para abrir; arrastar e soltar NAO abre a janela.
+-- O macro Bassie continua executando F -> 1 -> E internamente.
+-- Mantem ESPs, heal, grabbers, skill check, fullbright, Vee e prompt bloqueado.
+-- Sem stamina infinita, como na V16.
+
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LocalPlayer = Players.LocalPlayer
-local CurrentRoom = workspace:WaitForChild("CurrentRoom")
-
-local env = getgenv and getgenv() or _G
-local KEY = "__ESP_4_CORES"
-
-if env[KEY] and type(env[KEY].Destroy) == "function" then
-    pcall(function()
-        env[KEY]:Destroy()
-    end)
-end
-
-local S = {
-    destroyed = false,
-    connections = {},
-    highlights = {},
-    billboards = {},
-    rareBillboardController = nil,
-    skillRemote = nil,
-    originalSkillCallback = nil,
-    skillEnabled = true
-}
-
-env[KEY] = S
-
-local colors = {
-    GeneratorESP = Color3.fromRGB(0, 170, 255),
-    MonsterESP = Color3.fromRGB(255, 45, 45),
-    PlayerESP = Color3.fromRGB(0, 255, 90),
-    ItemESP = Color3.fromRGB(255, 225, 0)
-}
-
-local enabled = {
-    GeneratorESP = true,
-    MonsterESP = true,
-    PlayerESP = true,
-    ItemESP = true
-}
-
-local tracked = {
-    GeneratorESP = setmetatable({}, {__mode = "k"}),
-    MonsterESP = setmetatable({}, {__mode = "k"}),
-    PlayerESP = setmetatable({}, {__mode = "k"}),
-    ItemESP = setmetatable({}, {__mode = "k"})
-}
-
-local boundRooms = setmetatable({}, {__mode = "k"})
-local boundFolders = setmetatable({}, {__mode = "k"})
-local boundGenerators = setmetatable({}, {__mode = "k"})
-local boundBlots = setmetatable({}, {__mode = "k"})
-local boundPlayers = setmetatable({}, {__mode = "k"})
-
-local function connect(signal, callback)
-    if S.destroyed then return nil end
-    local connection = signal:Connect(callback)
-    table.insert(S.connections, connection)
-    return connection
-end
-
-local function createHighlight(item, name, transparency)
-    if S.destroyed or not item or not item.Parent then return nil end
-
-    local highlightName = name == "PlayerESP"
-        and "__DistrairPlayerHighlight" or name
-
-    local h = item:FindFirstChild(highlightName)
-    if not h or not h:IsA("Highlight") then
-        h = Instance.new("Highlight")
-        h.Name = highlightName
-        h.Parent = item
-    end
-
-    h.Adornee = item
-    h.FillColor = colors[name]
-    h.OutlineColor = colors[name]
-    h.FillTransparency = transparency
-    h.OutlineTransparency = 0
-    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    h.Enabled = enabled[name]
-    tracked[name][h] = true
-    S.highlights[h] = true
-    return h
-end
-
-local function addGenerator(item)
-    if S.destroyed or not item or boundGenerators[item] then return end
-    boundGenerators[item] = true
-
-    local stats = item:FindFirstChild("Stats")
-    local completed = stats and stats:FindFirstChild("Completed")
-    if completed and completed.Value == true then return end
-
-    local h = createHighlight(item, "GeneratorESP", 0.68)
-
-    if completed then
-        connect(completed:GetPropertyChangedSignal("Value"), function()
-            if completed.Value == true and h and h.Parent then
-                tracked.GeneratorESP[h] = nil
-                h:Destroy()
-            end
-        end)
-    end
-end
-
-local function onAdded(item)
-    if S.destroyed or not item or not item.Parent then return end
-    local parentName = item.Parent.Name
-
-    if parentName == "Generators" or item.Name == "Generator" then
-        addGenerator(item)
-    elseif parentName == "Items" then
-        if not item.Name:find("Capsule") then
-            createHighlight(item, "ItemESP", 0.25)
-        end
-    elseif parentName == "Monsters" then
-        createHighlight(item, "MonsterESP", 0.68)
-    end
-end
-
-local function highlightBlotHand(hand)
-    task.spawn(function()
-        local arm = hand:WaitForChild("Arm", 5)
-        if arm and not S.destroyed then
-            createHighlight(arm, "MonsterESP", 0.68)
-        end
-    end)
-end
-
-local function bindBlot(entity)
-    if not entity:IsA("Part")
-        or not entity.Name:find("BlotHandZone")
-        or boundBlots[entity] then return end
-
-    boundBlots[entity] = true
-    connect(entity.ChildAdded, function(child)
-        if child:IsA("Model") then
-            highlightBlotHand(child)
-        end
-    end)
-
-    for _, child in ipairs(entity:GetChildren()) do
-        if child:IsA("Model") then
-            highlightBlotHand(child)
-        end
-    end
-end
-
-local function bindFolder(folder)
-    if boundFolders[folder] then return end
-    boundFolders[folder] = true
-    connect(folder.ChildAdded, onAdded)
-    for _, item in ipairs(folder:GetChildren()) do
-        onAdded(item)
-    end
-end
-
-local function bindRoomChild(child)
-    if child.Name == "Monsters"
-        or child.Name == "Generators"
-        or child.Name == "Items" then
-        bindFolder(child)
-    end
-    if child.Name == "Generator" then
-        onAdded(child)
-    end
-    bindBlot(child)
-end
-
-local function bindRoom(room)
-    if not room:IsA("Model") or boundRooms[room] then return end
-    boundRooms[room] = true
-    connect(room.ChildAdded, bindRoomChild)
-    for _, child in ipairs(room:GetChildren()) do
-        bindRoomChild(child)
-    end
-end
-
-local function getRoot(char)
-    return char and (
-        char:FindFirstChild("HumanoidRootPart")
-        or char:FindFirstChild("UpperTorso")
-        or char:FindFirstChild("Torso")
-        or char.PrimaryPart
-    )
-end
-
-local function createPlayerBillboard(player, root)
-    local name = "__DistrairPlayerBillboard"
-    local bill = root:FindFirstChild(name)
-    if not bill or not bill:IsA("BillboardGui") then
-        bill = Instance.new("BillboardGui")
-        bill.Name = name
-        bill.Parent = root
-    end
-
-    bill.Adornee = root
-    bill.AlwaysOnTop = true
-    bill.LightInfluence = 0
-    bill.MaxDistance = 0
-    bill.Size = UDim2.fromOffset(155, 44)
-    bill.StudsOffsetWorldSpace = Vector3.new(0, 3.2, 0)
-    bill.Enabled = enabled.PlayerESP
-
-    local holder = bill:FindFirstChild("Holder")
-    if not holder then
-        holder = Instance.new("Frame")
-        holder.Name = "Holder"
-        holder.Parent = bill
-    end
-
-    holder.Size = UDim2.fromScale(1, 1)
-    holder.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
-    holder.BackgroundTransparency = 0.35
-    holder.BorderSizePixel = 0
-
-    if not holder:FindFirstChildOfClass("UICorner") then
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 5)
-        corner.Parent = holder
-    end
-
-    local stroke = holder:FindFirstChildOfClass("UIStroke")
-    if not stroke then
-        stroke = Instance.new("UIStroke")
-        stroke.Parent = holder
-    end
-    stroke.Color = colors.PlayerESP
-    stroke.Thickness = 1
-    stroke.Transparency = 0.15
-
-    local function label(labelName, y, height, size, font)
-        local obj = holder:FindFirstChild(labelName)
-        if not obj or not obj:IsA("TextLabel") then
-            obj = Instance.new("TextLabel")
-            obj.Name = labelName
-            obj.Parent = holder
-        end
-        obj.BackgroundTransparency = 1
-        obj.Position = UDim2.fromOffset(3, y)
-        obj.Size = UDim2.new(1, -6, 0, height)
-        obj.Font = font
-        obj.TextSize = size
-        obj.TextStrokeTransparency = 0.45
-        return obj
-    end
-
-    local nameLabel = label("Name", 1, 20, 12, Enum.Font.GothamBold)
-    nameLabel.TextColor3 = colors.PlayerESP
-    nameLabel.Text = player.DisplayName ~= player.Name
-        and (player.DisplayName .. " @" .. player.Name)
-        or player.Name
-
-    local info = label("Info", 20, 18, 10, Enum.Font.Gotham)
-    info.TextColor3 = Color3.fromRGB(245, 245, 245)
-    S.billboards[bill] = true
-    return info
-end
-
-local function updatePlayer(player)
-    if S.destroyed or player == LocalPlayer then return end
-    local char = player.Character
-    local root = getRoot(char)
-    if not char or not root then return end
-
-    createHighlight(char, "PlayerESP", 0.78)
-    local info = createPlayerBillboard(player, root)
-    local myRoot = getRoot(LocalPlayer.Character)
-    local hum = char:FindFirstChildOfClass("Humanoid")
-
-    if info and myRoot then
-        local distance = math.floor((root.Position - myRoot.Position).Magnitude + 0.5)
-        local hp = hum and math.floor(hum.Health + 0.5) or 0
-        info.Text = tostring(distance) .. "m | HP " .. tostring(hp)
-    end
-end
-
-local function bindPlayer(player)
-    if player == LocalPlayer or boundPlayers[player] then return end
-    boundPlayers[player] = true
-    connect(player.CharacterAdded, function()
-        task.wait(0.35)
-        if not S.destroyed then updatePlayer(player) end
-    end)
-    updatePlayer(player)
-end
-
-local function toggleESP(name)
-    enabled[name] = not enabled[name]
-    for h in pairs(tracked[name]) do
-        if h and h.Parent then
-            h.Enabled = enabled[name]
-            h.FillColor = colors[name]
-            h.OutlineColor = colors[name]
-            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        else
-            tracked[name][h] = nil
-        end
-    end
-    if name == "PlayerESP" then
-        for bill in pairs(S.billboards) do
-            if bill and bill.Parent then
-                bill.Enabled = enabled.PlayerESP
-            else
-                S.billboards[bill] = nil
-            end
-        end
-    end
-end
-
-local function supercompleteCallback(...)
-    return "supercomplete"
-end
-
-local function setSkillEnabled(value)
-    S.skillEnabled = value
-    if not S.skillRemote then return end
-
-    local ok, err = pcall(function()
-        S.skillRemote.OnClientInvoke = value
-            and supercompleteCallback
-            or S.originalSkillCallback
-    end)
-    if not ok then
-        warn("Auto Skill Check: " .. tostring(err))
-    end
-end
-
-function S:Destroy()
-    if self.destroyed then return end
-    self.destroyed = true
-
-    if self.rareBillboardController then
-        pcall(function() self.rareBillboardController:Destroy() end)
-        self.rareBillboardController = nil
-    end
-
-    for _, connection in ipairs(self.connections) do
-        pcall(function() connection:Disconnect() end)
-    end
-    for h in pairs(self.highlights) do
-        pcall(function() h:Destroy() end)
-    end
-    for bill in pairs(self.billboards) do
-        pcall(function() bill:Destroy() end)
-    end
-    if self.skillRemote then
-        pcall(function()
-            self.skillRemote.OnClientInvoke = self.originalSkillCallback
-        end)
-    end
-    if env[KEY] == self then env[KEY] = nil end
-end
-
-for _, room in ipairs(CurrentRoom:GetChildren()) do
-    bindRoom(room)
-end
-connect(CurrentRoom.ChildAdded, bindRoom)
-
-for _, player in ipairs(Players:GetPlayers()) do
-    bindPlayer(player)
-end
-connect(Players.PlayerAdded, bindPlayer)
-
-connect(UIS.InputBegan, function(input, processed)
-    if processed then return end
-
-    if input.KeyCode == Enum.KeyCode.PageDown then
-        toggleESP("MonsterESP")
-    elseif input.KeyCode == Enum.KeyCode.PageUp then
-        toggleESP("ItemESP")
-    elseif input.KeyCode == Enum.KeyCode.Home then
-        toggleESP("GeneratorESP")
-    elseif input.KeyCode == Enum.KeyCode.Insert then
-        toggleESP("PlayerESP")
-    elseif input.KeyCode == Enum.KeyCode.Delete then
-        setSkillEnabled(not S.skillEnabled)
-        print("Auto Skill Check: " .. (S.skillEnabled and "ON" or "OFF"))
-    end
-end)
-
-task.spawn(function()
-    while not S.destroyed do
-        if enabled.PlayerESP then
-            for _, player in ipairs(Players:GetPlayers()) do
-                updatePlayer(player)
-            end
-        end
-        task.wait(1)
-    end
-end)
-
-task.spawn(function()
-    local events = ReplicatedStorage:WaitForChild("Events", 10)
-    if S.destroyed or not events then return end
-
-    local remote = events:WaitForChild("SkillcheckUpdate", 10)
-    if S.destroyed or not remote or not remote:IsA("RemoteFunction") then
-        warn("Auto Skill Check: SkillcheckUpdate indisponivel")
-        return
-    end
-
-    S.skillRemote = remote
-    local original = nil
-    if type(getcallbackvalue) == "function" then
-        local ok, callback = pcall(getcallbackvalue, remote, "OnClientInvoke")
-        if ok and type(callback) == "function" then
-            original = callback
-        end
-    end
-    if not original then
-        local ok, callback = pcall(function()
-            return remote.OnClientInvoke
-        end)
-        if ok and type(callback) == "function" then
-            original = callback
-        end
-    end
-    S.originalSkillCallback = original
-    setSkillEnabled(S.skillEnabled)
-end)
-
--- Billboard de cooldown para Scraps, Goob e Gigi (do segundo script).
--- Separado do billboard de jogadores e integrado ao ciclo de vida do ESP.
-do
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+local VirtualInputManager = nil
+pcall(function()
+	VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 local LocalPlayer = Players.LocalPlayer
-local TOGGLE_KEY = Enum.KeyCode.KeypadSix
-local BILLBOARD_NAME = "__RareGrabCooldownBillboard"
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local MONSTER_CONFIG = {
-    ScrapsMonster = {
-        displayName = "SCRAPS",
-        cooldown = 12,
-        readyText = "GRAB READY",
-        activeText = "GRABBING",
-        windupTimeout = 2.5,
-    },
+local env = getgenv and getgenv() or _G
+local KEY = "__DW_V14_UNIFICADO_UI_DRAG_ESP_ITENS"
 
-    GoobMonster = {
-        displayName = "GOOB",
-        cooldown = 10,
-        readyText = "GRAB READY",
-        activeText = "GRABBING",
-        windupTimeout = 2.0,
-    },
+if env[KEY] and env[KEY].Destroy then
+	pcall(function()
+		env[KEY]:Destroy()
+	end)
+end
 
-    GigiMonster = {
-        displayName = "GIGI",
-        cooldown = 10,
-        readyText = "STEAL READY",
-        activeText = "STEALING",
-        windupTimeout = 2.0,
-    },
-}
-
-local COLORS = {
-    READY = Color3.fromRGB(255, 90, 90),
-    WINDUP = Color3.fromRGB(255, 215, 70),
-    ACTIVE = Color3.fromRGB(255, 80, 170),
-    COOLDOWN = Color3.fromRGB(100, 220, 255),
-}
-
-local environment = getgenv and getgenv() or _G
-
-if environment.__RARE_GRAB_BILLBOARDS
-    and environment.__RARE_GRAB_BILLBOARDS.Destroy then
-
-    pcall(function()
-        environment.__RARE_GRAB_BILLBOARDS:Destroy()
-    end)
+-- Mata versões antigas/pesadas, se ainda existirem na sessão.
+for _, oldKey in ipairs({
+	"__ESP_4_CORES",
+	"__DW_ITEM_ESP_ONLY",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V13_NO_GHOST_PROMPT",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V12_SCROLL_FIX",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V11_PROMPT_BLOCK_NO_LAG",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V10_PROMPTSHOWN_BLOCK",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V9_BLOCK_TAPE_CAPSULE_PROMPT",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V8_NORMAL_ULTRA_MOUSEUI",
+	"__DW_ESP_HEAL_BILLBOARD_BASSIE_MACRO_V1",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V3",
+	"__DW_ESP_HEAL_PANEL_BASSIE_POPUP_V4_ANTI_CRASH",
+	"__DW_GRABBER_SIDE_PANEL_TEST",
+	"__DW_GRABBER_PANEL_BELOW_MACHINES_V2",
+	"__DW_GRABBER_PANEL_BELOW_MACHINES_V3_COLORS",
+	"__DISTRAIR_ESP_PLAYER_BILLBOARD_ULTRALEVE_V4",
+	"__RARE_GRAB_BILLBOARD_ONLY_V1",
+	"__RARE_GRAB_BILLBOARDS",
+	"__BASSIE_AUTO_ITEM_DROP_PICK_MACRO_V1",
+	"__BASSIE_AUTO_ITEM_DROP_PICK_MACRO_V2_MODES_UI",
+	"__BASSIE_AUTO_ITEM_DROP_PICK_MACRO_V3_SAFE_ITEM_UI",
+	"__BASSIE_AUTO_ITEM_DROP_PICK_MACRO_V4_SAFE_ITEMS_TIMING_UI",
+	"__BASSIE_AUTO_ITEM_DROP_PICK_MACRO_V5_NO_LAG_UI",
+}) do
+	local old = env[oldKey]
+	if old and type(old.Destroy) == "function" then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+	env[oldKey] = nil
 end
 
 local Controller = {
-    enabled = true,
-    destroyed = false,
-    connections = {},
-    trackers = setmetatable({}, { __mode = "k" }),
+	destroyed = false,
+	connections = {},
+	cleanups = {},
 }
 
-environment.__RARE_GRAB_BILLBOARDS = Controller
-S.rareBillboardController = Controller
+env[KEY] = Controller
 
-local pendingMonsters = setmetatable({}, { __mode = "k" })
+-- Referencias antecipadas: funcoes definidas antes da interface tambem
+-- podem atualizar o painel sem acessar uma variavel global.
+local panelRefresh = function() end
+local setMainPanelVisible = function(_) end
 
-local function disconnectList(list)
-    for _, connection in ipairs(list) do
-        pcall(function()
-            connection:Disconnect()
-        end)
-    end
+local function addConn(signal, callback)
+	if Controller.destroyed then
+		return nil
+	end
 
-    table.clear(list)
+	local c = signal:Connect(callback)
+	table.insert(Controller.connections, c)
+	return c
 end
 
-function Controller:Connect(signal, callback, list)
-    local connection = signal:Connect(callback)
-    table.insert(list or self.connections, connection)
-    return connection
-end
-
-local function normalizeAnimationId(animationId)
-    return tostring(animationId):match("%d+") or ""
-end
-
-local function lower(text)
-    return string.lower(tostring(text))
-end
-
-local function isInsideCurrentRoom(object)
-    local currentRoom = Workspace:FindFirstChild("CurrentRoom")
-
-    return currentRoom ~= nil
-        and object ~= nil
-        and object:IsDescendantOf(currentRoom)
-end
-
-local function isTargetMonster(object)
-    if not object
-        or not object:IsA("Model")
-        or not MONSTER_CONFIG[object.Name]
-        or not object.Parent
-        or object.Parent.Name ~= "Monsters" then
-
-        return false
-    end
-
-    return isInsideCurrentRoom(object)
-end
-
-local function findAnchor(monster, waitTime)
-    local anchor = monster:FindFirstChild("Head")
-        or monster:FindFirstChild("HumanoidRootPart")
-        or monster:FindFirstChildWhichIsA("BasePart", true)
-
-    if anchor then
-        return anchor
-    end
-
-    if waitTime and waitTime > 0 then
-        anchor = monster:WaitForChild("HumanoidRootPart", waitTime)
-
-        if anchor and anchor:IsA("BasePart") then
-            return anchor
-        end
-    end
-
-    return monster:FindFirstChild("Head")
-        or monster:FindFirstChild("HumanoidRootPart")
-        or monster:FindFirstChildWhichIsA("BasePart", true)
-end
-
-local function calculateOffset(monster, anchor)
-    if anchor and anchor.Name == "Head" then
-        return Vector3.new(0, 3.25, 0)
-    end
-
-    local success, size = pcall(function()
-        return monster:GetExtentsSize()
-    end)
-
-    if success then
-        return Vector3.new(0, math.max(4, size.Y * 0.5 + 1.75), 0)
-    end
-
-    return Vector3.new(0, 5, 0)
-end
-
-local function createBillboard(monster, config)
-    local old = monster:FindFirstChild(BILLBOARD_NAME, true)
-
-    if old then
-        old:Destroy()
-    end
-
-    local anchor = findAnchor(monster, 6)
-
-    if not anchor then
-        return nil
-    end
-
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = BILLBOARD_NAME
-    billboard.Adornee = anchor
-    billboard.AlwaysOnTop = true
-    billboard.LightInfluence = 0
-    billboard.MaxDistance = 0
-    billboard.Size = UDim2.fromOffset(134, 43)
-    billboard.StudsOffsetWorldSpace = calculateOffset(monster, anchor)
-    billboard.Enabled = Controller.enabled
-    billboard.Parent = anchor
-
-    local frame = Instance.new("Frame")
-    frame.Name = "Container"
-    frame.Size = UDim2.fromScale(1, 1)
-    frame.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
-    frame.BackgroundTransparency = 0.16
-    frame.BorderSizePixel = 0
-    frame.Parent = billboard
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 5)
-    corner.Parent = frame
-
-    local stroke = Instance.new("UIStroke")
-    stroke.Name = "StateStroke"
-    stroke.Thickness = 1
-    stroke.Transparency = 0.1
-    stroke.Color = COLORS.READY
-    stroke.Parent = frame
-
-    local title = Instance.new("TextLabel")
-    title.Name = "MonsterName"
-    title.BackgroundTransparency = 1
-    title.Position = UDim2.fromOffset(3, 2)
-    title.Size = UDim2.new(1, -6, 0, 15)
-    title.Font = Enum.Font.GothamBold
-    title.Text = config.displayName
-    title.TextColor3 = Color3.fromRGB(235, 235, 240)
-    title.TextSize = 10
-    title.TextStrokeTransparency = 0.7
-    title.Parent = frame
-
-    local state = Instance.new("TextLabel")
-    state.Name = "State"
-    state.BackgroundTransparency = 1
-    state.Position = UDim2.fromOffset(3, 14)
-    state.Size = UDim2.new(1, -6, 0, 24)
-    state.Font = Enum.Font.GothamBlack
-    state.Text = config.readyText
-    state.TextColor3 = COLORS.READY
-    state.TextSize = 13
-    state.TextStrokeColor3 = Color3.new(0, 0, 0)
-    state.TextStrokeTransparency = 0.35
-    state.Parent = frame
-
-    return {
-        gui = billboard,
-        frame = frame,
-        stroke = stroke,
-        title = title,
-        stateLabel = state,
-    }
-end
-
-local function applyVisual(tracker, text, color)
-    if not tracker.visual
-        or not tracker.visual.gui
-        or not tracker.visual.gui.Parent then
-
-        return
-    end
-
-    tracker.visual.stateLabel.Text = text
-    tracker.visual.stateLabel.TextColor3 = color
-    tracker.visual.stroke.Color = color
-end
-
-local function setState(tracker, newState)
-    if not tracker or tracker.destroyed then
-        return
-    end
-
-    tracker.state = newState
-
-    if newState == "READY" then
-        tracker.windupDeadline = nil
-        tracker.cooldownEndsAt = nil
-        applyVisual(tracker, tracker.config.readyText, COLORS.READY)
-
-    elseif newState == "WINDUP" then
-        tracker.windupDeadline = os.clock()
-            + (tracker.config.windupTimeout or 2.5)
-
-        applyVisual(tracker, "WINDUP", COLORS.WINDUP)
-
-    elseif newState == "ACTIVE" then
-        tracker.windupDeadline = nil
-        applyVisual(tracker, tracker.config.activeText, COLORS.ACTIVE)
-
-    elseif newState == "COOLDOWN" then
-        tracker.windupDeadline = nil
-
-        local remaining = math.max(
-            0,
-            (tracker.cooldownEndsAt or os.clock()) - os.clock()
-        )
-
-        applyVisual(
-            tracker,
-            string.format("%.1fs", remaining),
-            COLORS.COOLDOWN
-        )
-    end
-end
-
-local function startCooldown(tracker)
-    if not tracker or tracker.destroyed then
-        return
-    end
-
-    tracker.windupDeadline = nil
-    tracker.cooldownEndsAt = os.clock() + tracker.config.cooldown
-    setState(tracker, "COOLDOWN")
-end
-
-local function buildAnimationMap(monster)
-    local animationMap = {}
-
-    for _, object in ipairs(monster:GetDescendants()) do
-        if object:IsA("Animation") then
-            local id = normalizeAnimationId(object.AnimationId)
-            local name = lower(object.Name)
-
-            if id ~= "" then
-                if string.find(name, "windup", 1, true) then
-                    animationMap[id] = "WINDUP"
-                elseif name == "grab"
-                    or string.find(name, "rangedgrab", 1, true)
-                    or string.find(name, "steal", 1, true) then
-
-                    animationMap[id] = "WINDUP"
-                end
-            end
-        end
-    end
-
-    return animationMap
-end
-
-local function bindAnimator(tracker, animator)
-    if not animator
-        or not animator:IsA("Animator")
-        or tracker.boundAnimators[animator] then
-
-        return
-    end
-
-    tracker.boundAnimators[animator] = true
-
-    Controller:Connect(
-        animator.AnimationPlayed,
-        function(track)
-            if tracker.destroyed then
-                return
-            end
-
-            local animation = track.Animation
-            local animationId = animation
-                and normalizeAnimationId(animation.AnimationId)
-                or ""
-
-            local animationName = lower(
-                animation and animation.Name or track.Name
-            )
-
-            local classifiedState = tracker.animationMap[animationId]
-
-            if not classifiedState then
-                if string.find(animationName, "windup", 1, true)
-                    or animationName == "grab"
-                    or string.find(animationName, "rangedgrab", 1, true)
-                    or string.find(animationName, "steal", 1, true) then
-
-                    classifiedState = "WINDUP"
-                end
-            end
-
-            if classifiedState == "WINDUP"
-                and tracker.state ~= "ACTIVE" then
-
-                setState(tracker, "WINDUP")
-            end
-        end,
-        tracker.connections
-    )
-end
-
-local function cleanupTracker(tracker)
-    if not tracker or tracker.destroyed then
-        return
-    end
-
-    tracker.destroyed = true
-    disconnectList(tracker.connections)
-
-    if tracker.visual
-        and tracker.visual.gui
-        and tracker.visual.gui.Parent then
-
-        tracker.visual.gui:Destroy()
-    end
-
-    Controller.trackers[tracker.monster] = nil
-end
-
-local function trackMonster(monster)
-    if Controller.destroyed
-        or not isTargetMonster(monster)
-        or Controller.trackers[monster]
-        or pendingMonsters[monster] then
-
-        return
-    end
-
-    pendingMonsters[monster] = true
-
-    task.spawn(function()
-        if not monster.Parent or not isTargetMonster(monster) then
-            pendingMonsters[monster] = nil
-            return
-        end
-
-        local config = MONSTER_CONFIG[monster.Name]
-        local visual = createBillboard(monster, config)
-
-        if Controller.destroyed then
-            pendingMonsters[monster] = nil
-            if visual and visual.gui then
-                visual.gui:Destroy()
-            end
-            return
-        end
-
-        if not visual then
-            pendingMonsters[monster] = nil
-
-            if monster.Parent and isTargetMonster(monster) then
-                task.delay(1, function()
-                    trackMonster(monster)
-                end)
-            end
-
-            return
-        end
-
-        local tracker = {
-            monster = monster,
-            config = config,
-            visual = visual,
-            state = "READY",
-            cooldownEndsAt = nil,
-            windupDeadline = nil,
-            wasGrabbing = false,
-            destroyed = false,
-            connections = {},
-            boundAnimators = setmetatable({}, { __mode = "k" }),
-            animationMap = buildAnimationMap(monster),
-        }
-
-        Controller.trackers[monster] = tracker
-        pendingMonsters[monster] = nil
-
-        local grabbing = monster:FindFirstChild("Grabbing")
-            or monster:WaitForChild("Grabbing", 5)
-
-        if grabbing and grabbing:IsA("BoolValue") then
-            tracker.wasGrabbing = grabbing.Value
-
-            if grabbing.Value then
-                setState(tracker, "ACTIVE")
-            else
-                setState(tracker, "READY")
-            end
-
-            Controller:Connect(
-                grabbing:GetPropertyChangedSignal("Value"),
-                function()
-                    if tracker.destroyed then
-                        return
-                    end
-
-                    local isGrabbing = grabbing.Value
-
-                    if isGrabbing then
-                        tracker.windupDeadline = nil
-                        tracker.cooldownEndsAt = nil
-                        setState(tracker, "ACTIVE")
-                    elseif tracker.wasGrabbing then
-                        startCooldown(tracker)
-                    end
-
-                    tracker.wasGrabbing = isGrabbing
-                end,
-                tracker.connections
-            )
-        else
-            setState(tracker, "READY")
-        end
-
-        local chasing = monster:FindFirstChild("Chasing")
-
-        if chasing and chasing:IsA("BoolValue") then
-            Controller:Connect(
-                chasing:GetPropertyChangedSignal("Value"),
-                function()
-                    if tracker.destroyed then
-                        return
-                    end
-
-                    if not chasing.Value
-                        and tracker.state == "WINDUP"
-                        and not (grabbing and grabbing.Value) then
-
-                        startCooldown(tracker)
-                    end
-                end,
-                tracker.connections
-            )
-        end
-
-        local animator = monster:FindFirstChildWhichIsA("Animator", true)
-
-        if animator then
-            bindAnimator(tracker, animator)
-        end
-
-        Controller:Connect(
-            monster.DescendantAdded,
-            function(object)
-                if tracker.destroyed then
-                    return
-                end
-
-                if object:IsA("Animator") then
-                    bindAnimator(tracker, object)
-                end
-
-                if object:IsA("Animation") then
-                    local id = normalizeAnimationId(object.AnimationId)
-                    local name = lower(object.Name)
-
-                    if id ~= "" then
-                        if string.find(name, "windup", 1, true)
-                            or name == "grab"
-                            or string.find(name, "rangedgrab", 1, true)
-                            or string.find(name, "steal", 1, true) then
-
-                            tracker.animationMap[id] = "WINDUP"
-                        end
-                    end
-                end
-
-                local objectName = lower(object.Name)
-
-                if string.find(
-                    objectName,
-                    "rangedwindupsound",
-                    1,
-                    true
-                ) then
-                    if tracker.state ~= "ACTIVE" then
-                        setState(tracker, "WINDUP")
-                    end
-                end
-            end,
-            tracker.connections
-        )
-
-        Controller:Connect(
-            monster.AncestryChanged,
-            function()
-                if tracker.destroyed then
-                    return
-                end
-
-                if not monster.Parent
-                    or not isInsideCurrentRoom(monster) then
-
-                    cleanupTracker(tracker)
-                end
-            end,
-            tracker.connections
-        )
-
-    end)
-end
-
-function Controller:SetEnabled(enabled)
-    self.enabled = enabled
-
-    for _, tracker in pairs(self.trackers) do
-        if tracker.visual
-            and tracker.visual.gui
-            and tracker.visual.gui.Parent then
-
-            tracker.visual.gui.Enabled = enabled
-        end
-    end
-
+local function addCleanup(callback)
+	table.insert(Controller.cleanups, callback)
 end
 
 function Controller:Destroy()
-    if self.destroyed then
-        return
-    end
+	if self.destroyed then
+		return
+	end
 
-    self.destroyed = true
+	self.destroyed = true
 
-    for _, tracker in pairs(self.trackers) do
-        cleanupTracker(tracker)
-    end
+	for _, c in ipairs(self.connections) do
+		pcall(function()
+			c:Disconnect()
+		end)
+	end
+	table.clear(self.connections)
 
-    disconnectList(self.connections)
+	for i = #self.cleanups, 1, -1 do
+		pcall(self.cleanups[i])
+	end
+	table.clear(self.cleanups)
 
-    if environment.__RARE_GRAB_BILLBOARDS == self then
-        environment.__RARE_GRAB_BILLBOARDS = nil
-    end
+	if env[KEY] == self then
+		env[KEY] = nil
+	end
+
+	print("[DW ESP + Bassie + Grabber Panel V13 No-Ghost] removido")
 end
 
-Controller:Connect(
-    UserInputService.InputBegan,
-    function(input, gameProcessed)
-        if gameProcessed then
-            return
-        end
-
-        if input.KeyCode == TOGGLE_KEY then
-            Controller:SetEnabled(not Controller.enabled)
-        end
-    end
-)
-
-local billboardBoundRooms = setmetatable({}, { __mode = "k" })
-local billboardBoundMonsterFolders = setmetatable({}, { __mode = "k" })
-local billboardBoundCurrentRooms = setmetatable({}, { __mode = "k" })
-
-local function scanBillboardMonsterFolder(monstersFolder)
-    if Controller.destroyed or not monstersFolder then
-        return
-    end
-
-    for _, monster in ipairs(monstersFolder:GetChildren()) do
-        if monster:IsA("Model")
-            and MONSTER_CONFIG[monster.Name] then
-
-            trackMonster(monster)
-        end
-    end
+local function safeGetCharacter()
+	return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 end
 
-local function bindBillboardMonsterFolder(monstersFolder)
-    if Controller.destroyed
-        or not monstersFolder
-        or billboardBoundMonsterFolders[monstersFolder] then
+local character = safeGetCharacter()
+local humanoid = character:WaitForChild("Humanoid")
+local stats = character:WaitForChild("Stats", 10)
+local sprinting = stats and stats:FindFirstChild("Sprinting")
+local normalWalkSpeed = humanoid.WalkSpeed
 
-        return
-    end
+local sprintEvent = nil
+pcall(function()
+	local events = ReplicatedStorage:WaitForChild("Events", 5)
+	sprintEvent = events and events:WaitForChild("SprintEvent", 5)
+end)
 
-    billboardBoundMonsterFolders[monstersFolder] = true
+local function refreshCharacter(char)
+	character = char
+	humanoid = char:WaitForChild("Humanoid")
+	stats = char:WaitForChild("Stats", 10)
+	sprinting = stats and stats:FindFirstChild("Sprinting")
+	normalWalkSpeed = humanoid.WalkSpeed
+end
 
-    Controller:Connect(
-        monstersFolder.ChildAdded,
-        function(monster)
-            if monster:IsA("Model")
-                and MONSTER_CONFIG[monster.Name] then
+local function getRootFromCharacter(char)
+	return char and (
+		char:FindFirstChild("HumanoidRootPart")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char.PrimaryPart
+	)
+end
 
-                trackMonster(monster)
+local function getPlayerRoot(playerObject)
+	return playerObject and getRootFromCharacter(playerObject.Character)
+end
+
+
+-- =========================================================
+-- Removedor de popup da Vee - SAFE, sem scan pesado
+-- =========================================================
+
+local veePopupBound = setmetatable({}, { __mode = "k" })
+
+local function veeLower(value)
+	return string.lower(tostring(value or ""))
+end
+
+local function veeLooksLikePopup(object)
+	if not object then
+		return false
+	end
+
+	local name = veeLower(object.Name)
+	local full = veeLower(object:GetFullName())
+
+	return name:find("popup", 1, true)
+		or name:find("pop_up", 1, true)
+		or name:find("pop-up", 1, true)
+		or name:find("vee", 1, true)
+		or (full:find("vee", 1, true) and full:find("pop", 1, true))
+end
+
+local function hideVeePopupObject(object)
+	if not object then
+		return
+	end
+
+	if object:IsA("ScreenGui") or object:IsA("BillboardGui") or object:IsA("SurfaceGui") then
+		pcall(function()
+			object.Enabled = false
+		end)
+	end
+
+	if object:IsA("GuiObject") then
+		pcall(function()
+			object.Visible = false
+		end)
+	end
+end
+
+local function bindVeePopupObject(object)
+	if not object or veePopupBound[object] or not veeLooksLikePopup(object) then
+		return
+	end
+
+	if not (
+		object:IsA("ScreenGui")
+		or object:IsA("BillboardGui")
+		or object:IsA("SurfaceGui")
+		or object:IsA("GuiObject")
+	) then
+		return
+	end
+
+	veePopupBound[object] = true
+	hideVeePopupObject(object)
+
+	if object:IsA("GuiObject") then
+		addConn(object:GetPropertyChangedSignal("Visible"), function()
+			if object and object.Parent and object.Visible then
+				hideVeePopupObject(object)
+			end
+		end)
+	end
+
+	if object:IsA("ScreenGui") or object:IsA("BillboardGui") or object:IsA("SurfaceGui") then
+		addConn(object:GetPropertyChangedSignal("Enabled"), function()
+			if object and object.Parent and object.Enabled then
+				hideVeePopupObject(object)
+			end
+		end)
+	end
+end
+
+-- Scan inicial bem limitado: só filhos diretos do PlayerGui e 1 camada.
+for _, child in ipairs(PlayerGui:GetChildren()) do
+	bindVeePopupObject(child)
+	for _, sub in ipairs(child:GetChildren()) do
+		bindVeePopupObject(sub)
+	end
+end
+
+-- Depois disso, só evento. Sem PlayerGui:GetDescendants() em loop.
+addConn(PlayerGui.ChildAdded, function(object)
+	task.defer(function()
+		bindVeePopupObject(object)
+		for _, sub in ipairs(object:GetChildren()) do
+			bindVeePopupObject(sub)
+		end
+	end)
+end)
+
+-- =========================================================
+-- Bloqueador local de prompt/UI de Tape/Capsule - V13 NO-GHOST
+-- =========================================================
+-- O quadrado do E longe era UI fantasma:
+-- destruir o ProximityPrompt enquanto ele já estava aparecendo podia impedir
+-- o Roblox de limpar a UI.
+--
+-- V13 NÃO destrói o prompt. Ele só desativa localmente e joga a distância pra 0.
+-- Também faz uma limpeza única e limitada de UI antiga presa na tela.
+
+local blockTapeCapsuleEnabled = true
+local blockedTapeCapsulePrompts = setmetatable({}, { __mode = "k" })
+local lastStuckPromptClean = 0
+
+local TAPE_CAPSULE_WORDS = {
+	"tape",
+	"tapes",
+	"fita",
+	"fitas",
+	"capsule",
+	"capsules",
+	"capsula",
+	"cápsula",
+	"research capsule",
+	"researchcapsule",
+}
+
+local function btcLower(value)
+	return string.lower(tostring(value or ""))
+end
+
+local function btcHasForbiddenWord(value)
+	local text = btcLower(value)
+
+	for _, word in ipairs(TAPE_CAPSULE_WORDS) do
+		if text:find(btcLower(word), 1, true) then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function btcSafeFullName(object)
+	local ok, full = pcall(function()
+		return object:GetFullName()
+	end)
+
+	return ok and tostring(full or "") or ""
+end
+
+local function btcObjectLooksForbidden(object)
+	if not object then
+		return false
+	end
+
+	if btcHasForbiddenWord(object.Name) then
+		return true
+	end
+
+	if object:IsA("ProximityPrompt") then
+		if btcHasForbiddenWord(object.ObjectText)
+			or btcHasForbiddenWord(object.ActionText) then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function btcAncestorLooksForbidden(object)
+	local current = object
+	local steps = 0
+
+	while current and steps < 8 do
+		steps += 1
+
+		if btcObjectLooksForbidden(current) then
+			return true
+		end
+
+		current = current.Parent
+	end
+
+	return false
+end
+
+local function btcPromptLooksForbidden(prompt)
+	if not prompt or not prompt:IsA("ProximityPrompt") then
+		return false
+	end
+
+	if btcObjectLooksForbidden(prompt) or btcAncestorLooksForbidden(prompt.Parent) then
+		return true
+	end
+
+	if btcHasForbiddenWord(btcSafeFullName(prompt)) then
+		return true
+	end
+
+	return false
+end
+
+local function btcHideGuiObject(object)
+	if not object or not object.Parent then
+		return
+	end
+
+	if object:IsA("GuiObject") then
+		pcall(function()
+			object.Visible = false
+		end)
+	elseif object:IsA("ScreenGui") or object:IsA("BillboardGui") or object:IsA("SurfaceGui") then
+		pcall(function()
+			object.Enabled = false
+		end)
+	end
+end
+
+local function btcClearStuckPromptGuiOnce()
+	local now = os.clock()
+	if now - lastStuckPromptClean < 1.5 then
+		return
+	end
+
+	lastStuckPromptClean = now
+
+	local scanned = 0
+	local MAX_SCAN = 260
+
+	for _, object in ipairs(PlayerGui:GetDescendants()) do
+		scanned += 1
+		if scanned > MAX_SCAN then
+			break
+		end
+
+		local shouldHide = false
+
+        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+            -- So oculta textos de prompts: evita esconder os controles
+            -- do nosso painel que citam Tape/Capsule.
+            local path = btcLower(btcSafeFullName(object))
+            if btcHasForbiddenWord(object.Text)
+                and (path:find("prompt", 1, true) or path:find("proximity", 1, true)
+                    or path:find("pickup", 1, true)) then
+                shouldHide = true
             end
         end
-    )
 
-    scanBillboardMonsterFolder(monstersFolder)
+		local blob = btcLower(tostring(object.Name or "") .. " " .. btcSafeFullName(object))
+		if btcHasForbiddenWord(blob)
+			and (
+				blob:find("prompt", 1, true)
+				or blob:find("proximity", 1, true)
+				or blob:find("pickup", 1, true)
+				or blob:find("pick up", 1, true)
+			) then
+			shouldHide = true
+		end
 
-    task.delay(0.75, function()
-        if monstersFolder.Parent then
-            scanBillboardMonsterFolder(monstersFolder)
-        end
-    end)
+		if shouldHide then
+			btcHideGuiObject(object)
 
-    task.delay(2.0, function()
-        if monstersFolder.Parent then
-            scanBillboardMonsterFolder(monstersFolder)
-        end
-    end)
+			local parent = object.Parent
+			local steps = 0
+
+			while parent and parent ~= PlayerGui and steps < 4 do
+				steps += 1
+				btcHideGuiObject(parent)
+				parent = parent.Parent
+			end
+		end
+	end
 end
 
-local function bindBillboardRoom(room)
-    if Controller.destroyed
-        or not room
-        or not room:IsA("Model")
-        or billboardBoundRooms[room] then
+local function btcBlockPrompt(prompt)
+	if not blockTapeCapsuleEnabled
+		or not prompt
+		or not prompt:IsA("ProximityPrompt") then
+		return false
+	end
 
-        return
-    end
+	if not btcPromptLooksForbidden(prompt) then
+		return false
+	end
 
-    billboardBoundRooms[room] = true
+	blockedTapeCapsulePrompts[prompt] = true
 
-    Controller:Connect(
-        room.ChildAdded,
-        function(child)
-            if child.Name == "Monsters" then
-                bindBillboardMonsterFolder(child)
-            end
-        end
-    )
+	-- Importante: NÃO destruir. Só desativar pra não criar UI fantasma.
+	pcall(function()
+		prompt.MaxActivationDistance = 0
+	end)
 
-    local monstersFolder = room:FindFirstChild("Monsters")
+	pcall(function()
+		prompt.Enabled = false
+	end)
 
-    if monstersFolder then
-        bindBillboardMonsterFolder(monstersFolder)
-    end
+	return true
 end
 
-local function bindCurrentRoomFolder(currentRoomFolder)
-    if Controller.destroyed
-        or not currentRoomFolder
-        or billboardBoundCurrentRooms[currentRoomFolder] then
+local function setBlockTapeCapsuleEnabled(enabled)
+	blockTapeCapsuleEnabled = enabled
 
-        return
-    end
+	if blockTapeCapsuleEnabled then
+		btcClearStuckPromptGuiOnce()
+	end
 
-    billboardBoundCurrentRooms[currentRoomFolder] = true
-
-    Controller:Connect(
-        currentRoomFolder.ChildAdded,
-        function(room)
-            if room:IsA("Model") then
-                bindBillboardRoom(room)
-            end
-        end
-    )
-
-    for _, room in ipairs(currentRoomFolder:GetChildren()) do
-        if room:IsA("Model") then
-            bindBillboardRoom(room)
-        end
-    end
+	panelRefresh()
+	print("[Block Tape/Capsule] " .. (blockTapeCapsuleEnabled and "ON" or "OFF"))
 end
 
-local billboardCurrentRoom = Workspace:FindFirstChild("CurrentRoom")
+-- Limpa uma vez UI velha que pode ter ficado presa de versões anteriores.
+task.delay(0.25, btcClearStuckPromptGuiOnce)
 
-if billboardCurrentRoom then
-    bindCurrentRoomFolder(billboardCurrentRoom)
+-- Principal: quando o E aparecer, bloqueia direto o prompt sem destruir.
+addConn(ProximityPromptService.PromptShown, function(prompt)
+	if btcBlockPrompt(prompt) then
+		-- Uma limpeza curta só pra UI fantasma antiga, com debounce forte.
+		task.delay(0.10, btcClearStuckPromptGuiOnce)
+	end
+end)
+
+-- Se o jogo tentar religar o prompt depois, o PromptShown pega de novo.
+-- Sem Workspace.DescendantAdded e sem burst scan perto da cápsula.
+
+
+-- =========================================================
+-- Bassie Macro 6/7/8 + chat safe
+-- =========================================================
+
+local bassieMacroEnabled = false
+local bassieMacroRunning = false
+local bassieCycleCount = 0
+local bassieTimingScale = 1.00
+local bassieGui = nil
+local bassieGuiVisible = true
+local bassieModeIndex = 3
+
+local BASSIE_MODES = {
+	{
+		name = "NORMAL",
+		hold = 0.040,
+		afterF = 0.260,
+		afterOne = 0.110,
+		beforeE = 0.040,
+		afterE = 0.220,
+		interval = 0.520,
+	},
+	{
+		name = "SUPER RAPIDO",
+		hold = 0.024,
+		afterF = 0.125,
+		afterOne = 0.055,
+		beforeE = 0.020,
+		afterE = 0.100,
+		interval = 0.220,
+	},
+	{
+		name = "MEGA RAPIDO",
+		hold = 0.019,
+		afterF = 0.090,
+		afterOne = 0.040,
+		beforeE = 0.015,
+		afterE = 0.075,
+		interval = 0.145,
+	},
+	{
+		name = "ULTRA RAPIDO",
+		hold = 0.012,
+		afterF = 0.045,
+		afterOne = 0.018,
+		beforeE = 0.006,
+		afterE = 0.040,
+		interval = 0.065,
+	},
+}
+
+local function bassieGetMode()
+	return BASSIE_MODES[bassieModeIndex] or BASSIE_MODES[4]
 end
 
-Controller:Connect(
-    Workspace.ChildAdded,
-    function(child)
-        if child.Name == "CurrentRoom" then
-            bindCurrentRoomFolder(child)
-        end
+local function bassieScaled(value)
+	return value * bassieTimingScale
+end
+
+local function isTypingInChat()
+	return UserInputService:GetFocusedTextBox() ~= nil
+end
+
+-- A HUD antiga da Bassie foi substituida pelo painel unico.
+local function destroyBassieGui() end
+local function makeBassieGui() end
+local function updateBassieGui()
+    panelRefresh()
+end
+
+local function bassieIsAlive()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return hum and hum.Health > 0
+end
+
+local function bassiePressWithVIM(keyCode, holdTime)
+	if not VirtualInputManager then
+		return false
+	end
+
+	local ok = pcall(function()
+		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+		task.wait(holdTime)
+		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+	end)
+
+	return ok
+end
+
+local function bassiePressWithExecutor(keyCode, holdTime)
+	if type(keypress) ~= "function" or type(keyrelease) ~= "function" then
+		return false
+	end
+
+	local ok = pcall(function()
+		keypress(keyCode.Value)
+		task.wait(holdTime)
+		keyrelease(keyCode.Value)
+	end)
+
+	return ok
+end
+
+local function bassiePressKey(keyCode, holdTime)
+	if bassiePressWithVIM(keyCode, holdTime) then
+		return true
+	end
+
+	if bassiePressWithExecutor(keyCode, holdTime) then
+		return true
+	end
+
+	warn("[Bassie Macro] Executor não aceitou input virtual.")
+	return false
+end
+
+local function bassieDoCycle()
+	if Controller.destroyed or bassieMacroRunning then
+		return false
+	end
+
+	if not bassieIsAlive() then
+		return false
+	end
+
+	bassieMacroRunning = true
+
+	local ok, err = pcall(function()
+		local mode = bassieGetMode()
+
+		-- V8: voltou pro ciclo normal, sem scan de slot e sem scan de chão.
+		-- Isso tira as lagadinhas e deixa igual ao que funcionava.
+		bassiePressKey(Enum.KeyCode.F, bassieScaled(mode.hold))
+		task.wait(bassieScaled(mode.afterF))
+
+		bassiePressKey(Enum.KeyCode.One, bassieScaled(mode.hold))
+		task.wait(bassieScaled(mode.afterOne))
+
+		task.wait(bassieScaled(mode.beforeE))
+
+		bassiePressKey(Enum.KeyCode.E, bassieScaled(mode.hold))
+		task.wait(bassieScaled(mode.afterE))
+
+		bassieCycleCount += 1
+	end)
+
+	if not ok then
+		warn("[Bassie Macro] erro:", err)
+	end
+
+	bassieMacroRunning = false
+	return ok
+end
+
+local function setBassieMacroEnabled(enabled)
+	bassieMacroEnabled = enabled
+	updateBassieGui()
+	print("[Bassie Macro] " .. (bassieMacroEnabled and "ON" or "OFF"))
+end
+
+local function setBassieMode(index)
+	if not BASSIE_MODES[index] then
+		return
+	end
+
+	bassieModeIndex = index
+	updateBassieGui()
+	print("[Bassie Macro] modo:", bassieGetMode().name)
+end
+
+-- Visibilidade gerenciada apenas pelo botao de minimizar no painel.
+
+local function adjustBassieTiming(delta)
+	bassieTimingScale = math.clamp(bassieTimingScale + delta, 0.70, 1.80)
+	updateBassieGui()
+
+	if delta > 0 then
+		print("[Bassie Macro] timing aumentado/mais lento:", string.format("%.2f", bassieTimingScale))
+	else
+		print("[Bassie Macro] timing diminuído/mais rápido:", string.format("%.2f", bassieTimingScale))
+	end
+end
+
+local function printBassieStatus()
+    print("[Bassie] " .. (bassieMacroEnabled and "ON" or "OFF"),
+        bassieGetMode().name, string.format("x%.2f", bassieTimingScale),
+        "ciclos: " .. tostring(bassieCycleCount))
+end
+
+makeBassieGui()
+updateBassieGui()
+
+task.spawn(function()
+	while not Controller.destroyed do
+		if bassieMacroEnabled then
+			bassieDoCycle()
+			task.wait(bassieScaled(bassieGetMode().interval))
+		else
+			task.wait(0.10)
+		end
+	end
+end)
+
+addCleanup(function()
+	destroyBassieGui()
+end)
+
+-- =========================================================
+-- Room binding helper
+-- =========================================================
+
+local function getCurrentRoom()
+	return Workspace:FindFirstChild("CurrentRoom")
+end
+
+-- Bind por evento; suporta a pasta CurrentRoom sendo recriada.
+local function bindExistingAndFutureRooms(callback)
+    local currentBound = setmetatable({}, {__mode = "k"})
+    local roomsBound = setmetatable({}, {__mode = "k"})
+
+    local function bindRoomOnce(room)
+        if Controller.destroyed or not room or roomsBound[room] then return end
+        if not (room:IsA("Model") or room:IsA("Folder")) then return end
+        roomsBound[room] = true
+        callback(room)
     end
-)
 
-local billboardUpdateAccumulator = 0
-
-Controller:Connect(
-    RunService.Heartbeat,
-    function(deltaTime)
-        if Controller.destroyed then
-            return
-        end
-
-        billboardUpdateAccumulator += deltaTime
-
-        if billboardUpdateAccumulator < 0.10 then
-            return
-        end
-
-        billboardUpdateAccumulator = 0
-
-        local now = os.clock()
-
-        for monster, tracker in pairs(Controller.trackers) do
-            if tracker.destroyed or not monster.Parent then
-                cleanupTracker(tracker)
-
-            elseif tracker.state == "WINDUP"
-                and tracker.windupDeadline
-                and now >= tracker.windupDeadline then
-
-                local grabbing = monster:FindFirstChild("Grabbing")
-
-                if grabbing
-                    and grabbing:IsA("BoolValue")
-                    and grabbing.Value then
-
-                    setState(tracker, "ACTIVE")
-                else
-                    startCooldown(tracker)
+    local function bindCurrent(current)
+        if Controller.destroyed or not current or currentBound[current] then return end
+        currentBound[current] = true
+        for _, room in ipairs(current:GetChildren()) do bindRoomOnce(room) end
+        addConn(current.ChildAdded, function(room)
+            task.delay(0.15, function()
+                if not Controller.destroyed and room and room.Parent then
+                    bindRoomOnce(room)
                 end
-
-            elseif tracker.state == "COOLDOWN" then
-                local remaining =
-                    (tracker.cooldownEndsAt or 0) - now
-
-                if remaining <= 0 then
-                    setState(tracker, "READY")
-                else
-                    applyVisual(
-                        tracker,
-                        string.format("%.1fs", remaining),
-                        COLORS.COOLDOWN
-                    )
-                end
-            end
-        end
+            end)
+        end)
     end
-)
+
+    bindCurrent(getCurrentRoom())
+    addConn(Workspace.ChildAdded, function(child)
+        if child.Name == "CurrentRoom" then bindCurrent(child) end
+    end)
 end
 
-print("VICK ESP + Auto Skill Check + Billboard raros carregado")
-print("Home: Maquinas | PageDown: Twisteds | Insert: Players | PageUp: Itens")
-print("Delete: Auto Skill Check supercomplete ON/OFF")
-print("Numpad 6: Billboard Scraps/Goob/Gigi ON/OFF")
+-- =========================================================
+-- Twisted ESP leve
+-- =========================================================
 
---[[
-	WARNING: Heads up! This script has not been verified by ScriptBlox. Use at your own risk!
-]]
-if not _G.FullBrightExecuted then
+local twistedEspEnabled = true
+local MONSTER_ESP_NAME = "__DistrairTwistedESP"
+local boundMonsterFolders = setmetatable({}, { __mode = "k" })
 
-	_G.FullBrightEnabled = false
+local function createTwistedEsp(monster)
+	if not monster or not monster.Parent or not monster:IsA("Model") then
+		return
+	end
 
-	_G.NormalLightingSettings = {
-		Brightness = game:GetService("Lighting").Brightness,
-		ClockTime = game:GetService("Lighting").ClockTime,
-		FogEnd = game:GetService("Lighting").FogEnd,
-		GlobalShadows = game:GetService("Lighting").GlobalShadows,
-		Ambient = game:GetService("Lighting").Ambient
-	}
+	local old = monster:FindFirstChild(MONSTER_ESP_NAME)
+	if old and old:IsA("Highlight") then
+		old.Enabled = twistedEspEnabled
+		return
+	end
 
-	game:GetService("Lighting"):GetPropertyChangedSignal("Brightness"):Connect(function()
-		if game:GetService("Lighting").Brightness ~= 1 and game:GetService("Lighting").Brightness ~= _G.NormalLightingSettings.Brightness then
-			_G.NormalLightingSettings.Brightness = game:GetService("Lighting").Brightness
-			if not _G.FullBrightEnabled then
-				repeat
-					wait()
-				until _G.FullBrightEnabled
-			end
-			game:GetService("Lighting").Brightness = 1
+	local highlight = Instance.new("Highlight")
+	highlight.Name = MONSTER_ESP_NAME
+	highlight.Adornee = monster
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.OutlineTransparency = 0
+	highlight.FillTransparency = 0.68
+	highlight.OutlineColor = Color3.fromRGB(255, 45, 45)
+	highlight.FillColor = Color3.fromRGB(255, 45, 45)
+	highlight.Enabled = twistedEspEnabled
+	highlight.Parent = monster
+end
+
+local function bindMonsterFolder(folder)
+	if not folder or not folder.Parent or boundMonsterFolders[folder] then
+		return
+	end
+
+	boundMonsterFolders[folder] = true
+
+	for _, monster in ipairs(folder:GetChildren()) do
+		createTwistedEsp(monster)
+	end
+
+	addConn(folder.ChildAdded, function(monster)
+		task.defer(function()
+			createTwistedEsp(monster)
+		end)
+	end)
+end
+
+local function bindRoomForTwisted(room)
+	local monsters = room:FindFirstChild("Monsters")
+	if monsters then
+		bindMonsterFolder(monsters)
+	end
+
+	addConn(room.ChildAdded, function(child)
+		if child.Name == "Monsters" then
+			bindMonsterFolder(child)
 		end
 	end)
+end
 
-	game:GetService("Lighting"):GetPropertyChangedSignal("ClockTime"):Connect(function()
-		if game:GetService("Lighting").ClockTime ~= 12 and game:GetService("Lighting").ClockTime ~= _G.NormalLightingSettings.ClockTime then
-			_G.NormalLightingSettings.ClockTime = game:GetService("Lighting").ClockTime
-			if not _G.FullBrightEnabled then
-				repeat
-					wait()
-				until _G.FullBrightEnabled
-			end
-			game:GetService("Lighting").ClockTime = 12
-		end
-	end)
+local function setTwistedEspEnabled(enabled)
+	twistedEspEnabled = enabled
 
-	game:GetService("Lighting"):GetPropertyChangedSignal("FogEnd"):Connect(function()
-		if game:GetService("Lighting").FogEnd ~= 786543 and game:GetService("Lighting").FogEnd ~= _G.NormalLightingSettings.FogEnd then
-			_G.NormalLightingSettings.FogEnd = game:GetService("Lighting").FogEnd
-			if not _G.FullBrightEnabled then
-				repeat
-					wait()
-				until _G.FullBrightEnabled
-			end
-			game:GetService("Lighting").FogEnd = 786543
-		end
-	end)
-
-	game:GetService("Lighting"):GetPropertyChangedSignal("GlobalShadows"):Connect(function()
-		if game:GetService("Lighting").GlobalShadows ~= false and game:GetService("Lighting").GlobalShadows ~= _G.NormalLightingSettings.GlobalShadows then
-			_G.NormalLightingSettings.GlobalShadows = game:GetService("Lighting").GlobalShadows
-			if not _G.FullBrightEnabled then
-				repeat
-					wait()
-				until _G.FullBrightEnabled
-			end
-			game:GetService("Lighting").GlobalShadows = false
-		end
-	end)
-
-	game:GetService("Lighting"):GetPropertyChangedSignal("Ambient"):Connect(function()
-		if game:GetService("Lighting").Ambient ~= Color3.fromRGB(178, 178, 178) and game:GetService("Lighting").Ambient ~= _G.NormalLightingSettings.Ambient then
-			_G.NormalLightingSettings.Ambient = game:GetService("Lighting").Ambient
-			if not _G.FullBrightEnabled then
-				repeat
-					wait()
-				until _G.FullBrightEnabled
-			end
-			game:GetService("Lighting").Ambient = Color3.fromRGB(178, 178, 178)
-		end
-	end)
-
-	game:GetService("Lighting").Brightness = 1
-	game:GetService("Lighting").ClockTime = 12
-	game:GetService("Lighting").FogEnd = 786543
-	game:GetService("Lighting").GlobalShadows = false
-	game:GetService("Lighting").Ambient = Color3.fromRGB(178, 178, 178)
-
-	local LatestValue = true
-	spawn(function()
-		repeat
-			wait()
-		until _G.FullBrightEnabled
-		while wait() do
-			if _G.FullBrightEnabled ~= LatestValue then
-				if not _G.FullBrightEnabled then
-					game:GetService("Lighting").Brightness = _G.NormalLightingSettings.Brightness
-					game:GetService("Lighting").ClockTime = _G.NormalLightingSettings.ClockTime
-					game:GetService("Lighting").FogEnd = _G.NormalLightingSettings.FogEnd
-					game:GetService("Lighting").GlobalShadows = _G.NormalLightingSettings.GlobalShadows
-					game:GetService("Lighting").Ambient = _G.NormalLightingSettings.Ambient
-				else
-					game:GetService("Lighting").Brightness = 1
-					game:GetService("Lighting").ClockTime = 12
-					game:GetService("Lighting").FogEnd = 786543
-					game:GetService("Lighting").GlobalShadows = false
-					game:GetService("Lighting").Ambient = Color3.fromRGB(178, 178, 178)
+	for folder in pairs(boundMonsterFolders) do
+		if folder and folder.Parent then
+			for _, monster in ipairs(folder:GetChildren()) do
+				local high = monster:FindFirstChild(MONSTER_ESP_NAME)
+				if high and high:IsA("Highlight") then
+					high.Enabled = twistedEspEnabled
 				end
-				LatestValue = not LatestValue
+			end
+		end
+	end
+
+	panelRefresh()
+	print("[Twisted ESP] " .. (twistedEspEnabled and "ON" or "OFF"))
+end
+
+addCleanup(function()
+	for folder in pairs(boundMonsterFolders) do
+		if folder and folder.Parent then
+			for _, monster in ipairs(folder:GetChildren()) do
+				local high = monster:FindFirstChild(MONSTER_ESP_NAME)
+				if high then
+					pcall(function()
+						high:Destroy()
+					end)
+				end
+			end
+		end
+	end
+end)
+
+bindExistingAndFutureRooms(bindRoomForTwisted)
+
+-- =========================================================
+-- Heal ESP verde
+-- =========================================================
+
+local healEspEnabled = true
+local HEAL_ESP_NAME = "__DWHealGreenESP"
+local boundHealItemFolders = setmetatable({}, { __mode = "k" })
+local healTrackedItems = setmetatable({}, { __mode = "k" })
+
+local HEAL_KEYWORDS = {
+	"medkit",
+	"med kit",
+	"bandage",
+	"heal",
+	"healing",
+	"health",
+	"firstaid",
+	"first aid",
+}
+
+local function healTextHasAny(value, words)
+	local text = string.lower(tostring(value or ""))
+	for _, word in ipairs(words) do
+		if text:find(string.lower(tostring(word)), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isHealItem(object)
+	if not object or not object.Parent then
+		return false
+	end
+
+	if healTextHasAny(object.Name, HEAL_KEYWORDS) then
+		return true
+	end
+
+	local okAttrs, attrs = pcall(function()
+		return object:GetAttributes()
+	end)
+
+	if okAttrs and attrs then
+		for attrName, attrValue in pairs(attrs) do
+			if healTextHasAny(attrName, HEAL_KEYWORDS) then
+				return true
+			end
+
+			if type(attrValue) == "string" and healTextHasAny(attrValue, HEAL_KEYWORDS) then
+				return true
+			end
+		end
+	end
+
+	for _, descendant in ipairs(object:GetDescendants()) do
+		if healTextHasAny(descendant.Name, HEAL_KEYWORDS) then
+			return true
+		end
+
+		if descendant:IsA("StringValue") and healTextHasAny(descendant.Value, HEAL_KEYWORDS) then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function getHealAdornee(object)
+	if not object then
+		return nil
+	end
+
+	if object:IsA("Model") or object:IsA("BasePart") then
+		return object
+	end
+
+	local model = object:FindFirstChildWhichIsA("Model", true)
+	if model then
+		return model
+	end
+
+	return object:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function removeHealEsp(object)
+	if not object then
+		return
+	end
+
+	local old = object:FindFirstChild(HEAL_ESP_NAME, true)
+	if old then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+end
+
+local function createHealEsp(item)
+	if not healEspEnabled then
+		return
+	end
+
+	if not item or not item.Parent or healTrackedItems[item] then
+		return
+	end
+
+	if not isHealItem(item) then
+		return
+	end
+
+	local adornee = getHealAdornee(item)
+	if not adornee then
+		return
+	end
+
+	removeHealEsp(item)
+
+	local highlight = Instance.new("Highlight")
+	highlight.Name = HEAL_ESP_NAME
+	highlight.Adornee = adornee
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.FillTransparency = 0.62
+	highlight.OutlineTransparency = 0
+	highlight.FillColor = Color3.fromRGB(0, 255, 90)
+	highlight.OutlineColor = Color3.fromRGB(0, 255, 90)
+	highlight.Enabled = healEspEnabled
+	highlight.Parent = adornee
+
+	healTrackedItems[item] = highlight
+end
+
+local function bindHealItemsFolder(folder)
+	if Controller.destroyed
+		or not folder
+		or not folder.Parent
+		or boundHealItemFolders[folder] then
+		return
+	end
+
+	boundHealItemFolders[folder] = true
+
+	for _, item in ipairs(folder:GetChildren()) do
+		task.defer(function()
+			createHealEsp(item)
+		end)
+	end
+
+	addConn(folder.ChildAdded, function(item)
+		task.delay(0.10, function()
+			if item and item.Parent then
+				createHealEsp(item)
+			end
+		end)
+	end)
+
+	task.delay(0.80, function()
+		if folder and folder.Parent then
+			for _, item in ipairs(folder:GetChildren()) do
+				createHealEsp(item)
 			end
 		end
 	end)
 end
 
-_G.FullBrightExecuted = true
-_G.FullBrightEnabled = not _G.FullBrightEnabled
+local boundHealRooms = setmetatable({}, {__mode = "k"})
+local function bindRoomForHeal(room)
+    if boundHealRooms[room] then return end
+    boundHealRooms[room] = true
+	local items = room:FindFirstChild("Items")
+	if items then
+		bindHealItemsFolder(items)
+	end
+
+	addConn(room.ChildAdded, function(child)
+		if child.Name == "Items" then
+			bindHealItemsFolder(child)
+		end
+	end)
+end
+
+local function setHealEspEnabled(enabled)
+	healEspEnabled = enabled
+
+	for item, highlight in pairs(healTrackedItems) do
+		if highlight and highlight.Parent then
+			highlight.Enabled = healEspEnabled
+		elseif item and item.Parent and healEspEnabled then
+			createHealEsp(item)
+		end
+	end
+
+    -- Room binding ja esta ativo desde a inicializacao; nao criar duplicatas.
+
+	panelRefresh()
+	print("[Heal ESP] " .. (healEspEnabled and "ON" or "OFF"))
+end
+
+addCleanup(function()
+	for item, highlight in pairs(healTrackedItems) do
+		if highlight then
+			pcall(function()
+				highlight:Destroy()
+			end)
+		elseif item then
+			removeHealEsp(item)
+		end
+	end
+end)
+
+bindExistingAndFutureRooms(bindRoomForHeal)
+
+-- =========================================================
+-- Player ESP leve
+-- =========================================================
+
+local playerEspEnabled = true
+local playerEspShowInfo = true
+local playerEspTeamCheck = false
+local PLAYER_ESP_HIGHLIGHT = "__DistrairPlayerHighlight"
+local PLAYER_ESP_BILLBOARD = "__DistrairPlayerBillboard"
+
+local function shouldShowPlayer(playerObject)
+	if not playerObject
+		or playerObject == LocalPlayer
+		or not playerObject.Character
+		or not playerObject.Character.Parent then
+		return false
+	end
+
+	if playerEspTeamCheck
+		and LocalPlayer.Team ~= nil
+		and playerObject.Team ~= nil
+		and playerObject.Team == LocalPlayer.Team then
+		return false
+	end
+
+	return true
+end
+
+local function removePlayerEsp(playerObject)
+	local char = playerObject and playerObject.Character
+	if not char then
+		return
+	end
+
+	local high = char:FindFirstChild(PLAYER_ESP_HIGHLIGHT)
+	if high then
+		pcall(function()
+			high:Destroy()
+		end)
+	end
+
+	local root = getPlayerRoot(playerObject)
+	local bill = root and root:FindFirstChild(PLAYER_ESP_BILLBOARD)
+	if bill then
+		pcall(function()
+			bill:Destroy()
+		end)
+	end
+end
+
+local function makePlayerBillboard(playerObject, root)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = PLAYER_ESP_BILLBOARD
+	billboard.Adornee = root
+	billboard.AlwaysOnTop = true
+	billboard.LightInfluence = 0
+	billboard.MaxDistance = 0
+	billboard.Size = UDim2.fromOffset(150, 42)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 3.2, 0)
+	billboard.Enabled = playerEspEnabled and playerEspShowInfo
+	billboard.Parent = root
+
+	local holder = Instance.new("Frame")
+	holder.Name = "Holder"
+	holder.Size = UDim2.fromScale(1, 1)
+	holder.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
+	holder.BackgroundTransparency = 0.35
+	holder.BorderSizePixel = 0
+	holder.Parent = billboard
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 5)
+	corner.Parent = holder
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 1
+	stroke.Transparency = 0.15
+	stroke.Color = Color3.fromRGB(0, 255, 90)
+	stroke.Parent = holder
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.fromOffset(3, 1)
+	nameLabel.Size = UDim2.new(1, -6, 0, 20)
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 12
+	nameLabel.TextColor3 = Color3.fromRGB(0, 255, 90)
+	nameLabel.TextStrokeTransparency = 0.45
+	nameLabel.Text = playerObject.DisplayName ~= playerObject.Name
+		and (playerObject.DisplayName .. " @" .. playerObject.Name)
+		or playerObject.Name
+	nameLabel.Parent = holder
+
+	local infoLabel = Instance.new("TextLabel")
+	infoLabel.Name = "Info"
+	infoLabel.BackgroundTransparency = 1
+	infoLabel.Position = UDim2.fromOffset(3, 20)
+	infoLabel.Size = UDim2.new(1, -6, 0, 18)
+	infoLabel.Font = Enum.Font.Gotham
+	infoLabel.TextSize = 10
+	infoLabel.TextColor3 = Color3.fromRGB(245, 245, 245)
+	infoLabel.TextStrokeTransparency = 0.55
+	infoLabel.Text = "..."
+	infoLabel.Parent = holder
+end
+
+local function createPlayerEsp(playerObject)
+	if not shouldShowPlayer(playerObject) then
+		removePlayerEsp(playerObject)
+		return
+	end
+
+	local char = playerObject.Character
+	local root = getPlayerRoot(playerObject)
+	if not char or not root then
+		return
+	end
+
+	local high = char:FindFirstChild(PLAYER_ESP_HIGHLIGHT)
+	if not high then
+		high = Instance.new("Highlight")
+		high.Name = PLAYER_ESP_HIGHLIGHT
+		high.Adornee = char
+		high.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		high.OutlineTransparency = 0
+		high.FillTransparency = 0.78
+		high.OutlineColor = Color3.fromRGB(0, 255, 90)
+		high.FillColor = Color3.fromRGB(0, 255, 90)
+		high.Parent = char
+	end
+
+	high.Enabled = playerEspEnabled
+
+	local bill = root:FindFirstChild(PLAYER_ESP_BILLBOARD)
+	if not bill then
+		makePlayerBillboard(playerObject, root)
+	else
+		bill.Enabled = playerEspEnabled and playerEspShowInfo
+	end
+end
+
+local function refreshAllPlayerEsp()
+	for _, playerObject in ipairs(Players:GetPlayers()) do
+		if playerObject ~= LocalPlayer then
+			createPlayerEsp(playerObject)
+		end
+	end
+end
+
+local function updatePlayerInfo()
+	if not playerEspEnabled then
+		return
+	end
+
+	local myRoot = getPlayerRoot(LocalPlayer)
+	for _, playerObject in ipairs(Players:GetPlayers()) do
+		if playerObject ~= LocalPlayer then
+			if shouldShowPlayer(playerObject) then
+				createPlayerEsp(playerObject)
+
+				local root = getPlayerRoot(playerObject)
+				local char = playerObject.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				local bill = root and root:FindFirstChild(PLAYER_ESP_BILLBOARD)
+				local holder = bill and bill:FindFirstChild("Holder")
+				local info = holder and holder:FindFirstChild("Info")
+
+				if info and root and myRoot then
+					local dist = math.floor((root.Position - myRoot.Position).Magnitude + 0.5)
+					local hp = hum and (" | HP " .. tostring(math.floor(hum.Health + 0.5))) or ""
+					info.Text = tostring(dist) .. "m" .. hp
+				end
+			else
+				removePlayerEsp(playerObject)
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while not Controller.destroyed do
+		updatePlayerInfo()
+		task.wait(1.0)
+	end
+end)
+
+addConn(Players.PlayerAdded, function(playerObject)
+	addConn(playerObject.CharacterAdded, function()
+		task.wait(0.35)
+		createPlayerEsp(playerObject)
+	end)
+	task.defer(function()
+		createPlayerEsp(playerObject)
+	end)
+end)
+
+for _, playerObject in ipairs(Players:GetPlayers()) do
+	if playerObject ~= LocalPlayer then
+		addConn(playerObject.CharacterAdded, function()
+			task.wait(0.35)
+			createPlayerEsp(playerObject)
+		end)
+		createPlayerEsp(playerObject)
+	end
+end
+
+addCleanup(function()
+	for _, playerObject in ipairs(Players:GetPlayers()) do
+		removePlayerEsp(playerObject)
+	end
+end)
+
+local function setPlayerEspEnabled(enabled)
+	playerEspEnabled = enabled
+	if enabled then
+		refreshAllPlayerEsp()
+	else
+		for _, playerObject in ipairs(Players:GetPlayers()) do
+			removePlayerEsp(playerObject)
+		end
+	end
+	panelRefresh()
+	print("[Player ESP] " .. (enabled and "ON" or "OFF"))
+end
+
+local function togglePlayerEspInfo()
+	playerEspShowInfo = not playerEspShowInfo
+	refreshAllPlayerEsp()
+	panelRefresh()
+	print("[Player ESP Info] " .. (playerEspShowInfo and "ON" or "OFF"))
+end
+
+local function togglePlayerEspTeamCheck()
+	playerEspTeamCheck = not playerEspTeamCheck
+	refreshAllPlayerEsp()
+	panelRefresh()
+	print("[Player ESP TeamCheck] " .. (playerEspTeamCheck and "ON" or "OFF"))
+end
+
+-- =========================================================
+-- EXTRA VICK: ESP de ITENS sempre ON + GERADORES azul
+-- Pastas CurrentRoom/sala/Items e Generators, sem scan em loop.
+-- Heal verde prevalece sobre o destaque amarelo de itens.
+-- =========================================================
+local ITEM_ESP_NAME = "__DWV14ItemESP"
+local GENERATOR_ESP_NAME = "__DWV14GeneratorESP"
+local generatorEspEnabled = true
+local extraBoundRooms = setmetatable({}, {__mode = "k"})
+local extraBoundItemFolders = setmetatable({}, {__mode = "k"})
+local extraBoundGeneratorFolders = setmetatable({}, {__mode = "k"})
+local extraBoundGenerators = setmetatable({}, {__mode = "k"})
+local extraItemHighlights = setmetatable({}, {__mode = "k"})
+local extraGeneratorHighlights = setmetatable({}, {__mode = "k"})
+
+local function extraAdornee(item)
+    if item:IsA("Model") or item:IsA("BasePart") then return item end
+    return item:FindFirstChildWhichIsA("Model", true)
+        or item:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function makeItemEsp(item)
+    if Controller.destroyed or not item or not item.Parent then return end
+    if string.find(string.lower(item.Name), "capsule", 1, true) then return end
+    -- Nao cobre a cor verde dos curativos / medkits.
+    if isHealItem(item) then return end
+    local adornee = extraAdornee(item)
+    if not adornee then return end
+    local high = item:FindFirstChild(ITEM_ESP_NAME)
+    if high and not high:IsA("Highlight") then high = nil end
+    if not high then
+        high = Instance.new("Highlight")
+        high.Name = ITEM_ESP_NAME
+        high.Parent = item
+    end
+    high.Adornee = adornee
+    high.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    high.FillColor = Color3.fromRGB(255, 225, 0)
+    high.OutlineColor = Color3.fromRGB(255, 225, 0)
+    high.FillTransparency = 0.25
+    high.OutlineTransparency = 0
+    high.Enabled = true -- SEM on/off
+    extraItemHighlights[item] = high
+end
+
+local function bindExtraItemFolder(folder)
+    if Controller.destroyed or extraBoundItemFolders[folder] then return end
+    extraBoundItemFolders[folder] = true
+    for _, item in ipairs(folder:GetChildren()) do
+        makeItemEsp(item)
+    end
+    addConn(folder.ChildAdded, function(item)
+        task.defer(function()
+            if not Controller.destroyed then makeItemEsp(item) end
+        end)
+        -- Aguarda o modelo caso suas partes aparecam no frame seguinte.
+        task.delay(0.3, function()
+            if not Controller.destroyed and not extraItemHighlights[item] then
+                makeItemEsp(item)
+            end
+        end)
+    end)
+end
+
+local function generatorCompleted(generator)
+    local stats = generator:FindFirstChild("Stats")
+    local completed = stats and stats:FindFirstChild("Completed")
+    return completed and completed:IsA("BoolValue") and completed.Value == true
+end
+
+local function refreshGeneratorEsp(generator)
+    if Controller.destroyed or not generator or not generator.Parent then return end
+    local high = extraGeneratorHighlights[generator]
+    if generatorCompleted(generator) then
+        if high and high.Parent then high:Destroy() end
+        extraGeneratorHighlights[generator] = nil
+        return
+    end
+    if not high or not high.Parent then
+        local adornee = extraAdornee(generator)
+        if not adornee then return end
+        high = Instance.new("Highlight")
+        high.Name = GENERATOR_ESP_NAME
+        high.Parent = generator
+        high.Adornee = adornee
+        high.FillColor = Color3.fromRGB(0, 170, 255)
+        high.OutlineColor = Color3.fromRGB(0, 170, 255)
+        high.FillTransparency = 0.68
+        high.OutlineTransparency = 0
+        high.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        extraGeneratorHighlights[generator] = high
+    end
+    high.Enabled = generatorEspEnabled
+end
+
+local function bindExtraGenerator(generator)
+    if Controller.destroyed or not generator or extraBoundGenerators[generator] then return end
+    extraBoundGenerators[generator] = true
+    refreshGeneratorEsp(generator)
+    local monitored = setmetatable({}, {__mode = "k"})
+    local function bindCompleted(object)
+        if object and object.Name == "Completed" and object:IsA("BoolValue")
+            and not monitored[object] then
+            monitored[object] = true
+            addConn(object:GetPropertyChangedSignal("Value"), function()
+                refreshGeneratorEsp(generator)
+            end)
+            refreshGeneratorEsp(generator)
+        end
+    end
+    for _, object in ipairs(generator:GetDescendants()) do
+        bindCompleted(object)
+    end
+    addConn(generator.DescendantAdded, function(object)
+        if not Controller.destroyed then bindCompleted(object) end
+    end)
+end
+
+local function bindExtraGeneratorFolder(folder)
+    if Controller.destroyed or extraBoundGeneratorFolders[folder] then return end
+    extraBoundGeneratorFolders[folder] = true
+    for _, obj in ipairs(folder:GetChildren()) do bindExtraGenerator(obj) end
+    addConn(folder.ChildAdded, bindExtraGenerator)
+end
+
+local function bindRoomForExtraEsp(room)
+    if Controller.destroyed or extraBoundRooms[room] then return end
+    extraBoundRooms[room] = true
+    local function checkChild(child)
+        if child.Name == "Items" then
+            bindExtraItemFolder(child)
+        elseif child.Name == "Generators" then
+            bindExtraGeneratorFolder(child)
+        elseif child.Name == "Generator" then
+            bindExtraGenerator(child)
+        end
+    end
+    for _, child in ipairs(room:GetChildren()) do checkChild(child) end
+    addConn(room.ChildAdded, checkChild)
+end
+
+local extraBoundCurrentRooms = setmetatable({}, {__mode = "k"})
+local function bindExtraCurrentRoom(currentRoom)
+    if Controller.destroyed or extraBoundCurrentRooms[currentRoom] then return end
+    extraBoundCurrentRooms[currentRoom] = true
+    for _, room in ipairs(currentRoom:GetChildren()) do
+        if room:IsA("Model") or room:IsA("Folder") then bindRoomForExtraEsp(room) end
+    end
+    addConn(currentRoom.ChildAdded, function(room)
+        if room:IsA("Model") or room:IsA("Folder") then bindRoomForExtraEsp(room) end
+    end)
+end
+
+local extraCurrentRoom = Workspace:FindFirstChild("CurrentRoom")
+if extraCurrentRoom then bindExtraCurrentRoom(extraCurrentRoom) end
+addConn(Workspace.ChildAdded, function(child)
+    if child.Name == "CurrentRoom" then bindExtraCurrentRoom(child) end
+end)
+
+local function setGeneratorEspEnabled(value)
+    generatorEspEnabled = value
+    for gen, high in pairs(extraGeneratorHighlights) do
+        if high and high.Parent then high.Enabled = value
+        else extraGeneratorHighlights[gen] = nil end
+    end
+    panelRefresh()
+end
+
+addCleanup(function()
+    for _, h in pairs(extraItemHighlights) do
+        if h then pcall(function() h:Destroy() end) end
+    end
+    for _, h in pairs(extraGeneratorHighlights) do
+        if h then pcall(function() h:Destroy() end) end
+    end
+end)
+
+-- =========================================================
+-- EXTRA VICK: Auto Skill Check (Delete ou painel)
+-- Comeca OFF para evitar interferencia inesperada.
+-- =========================================================
+local skillEnabled = false
+local skillRemote = nil
+local originalSkillCallback = nil
+local skillCallbackCaptured = false
+local function supercompleteCallback(...)
+    return "supercomplete"
+end
+local function setSkillEnabled(value)
+    skillEnabled = value
+    if skillRemote then
+        local ok, err = pcall(function()
+            if skillEnabled then
+                skillRemote.OnClientInvoke = supercompleteCallback
+            elseif skillCallbackCaptured then
+                skillRemote.OnClientInvoke = originalSkillCallback
+            end
+        end)
+        if not ok then warn("[Auto Skill] " .. tostring(err)) end
+    end
+    panelRefresh()
+end
+
+task.spawn(function()
+    local events = ReplicatedStorage:WaitForChild("Events", 10)
+    if Controller.destroyed or not events then return end
+    local remote = events:WaitForChild("SkillcheckUpdate", 10)
+    if Controller.destroyed or not remote or not remote:IsA("RemoteFunction") then
+        warn("[Auto Skill] SkillcheckUpdate indisponivel")
+        return
+    end
+    skillRemote = remote
+    local original = nil
+    if type(getcallbackvalue) == "function" then
+        local ok, cb = pcall(getcallbackvalue, remote, "OnClientInvoke")
+        if ok and type(cb) == "function" then original = cb end
+    end
+    if not original then
+        local ok, cb = pcall(function() return remote.OnClientInvoke end)
+        if ok and type(cb) == "function" then original = cb end
+    end
+    if original then
+        originalSkillCallback = original
+        skillCallbackCaptured = true
+    end
+    if not Controller.destroyed then setSkillEnabled(skillEnabled) end
+end)
+addCleanup(function()
+    if skillRemote and skillCallbackCaptured then
+        pcall(function() skillRemote.OnClientInvoke = originalSkillCallback end)
+    end
+end)
+
+-- =========================================================
+-- EXTRA VICK: FullBright com restauracao ao desligar/Destroy
+-- =========================================================
+local Lighting = game:GetService("Lighting")
+local fullBrightEnabled = false
+local fullBrightWriting = false
+local brightValues = {
+    Brightness = 1,
+    ClockTime = 12,
+    FogEnd = 786543,
+    GlobalShadows = false,
+    Ambient = Color3.fromRGB(178, 178, 178),
+}
+local originalLight = {}
+for name in pairs(brightValues) do originalLight[name] = Lighting[name] end
+
+local function setFullBrightEnabled(value)
+    fullBrightEnabled = value
+    fullBrightWriting = true
+    for name, desired in pairs(value and brightValues or originalLight) do
+        pcall(function() Lighting[name] = desired end)
+    end
+    fullBrightWriting = false
+    panelRefresh()
+end
+
+for name, desired in pairs(brightValues) do
+    local prop = name
+    local forced = desired
+    addConn(Lighting:GetPropertyChangedSignal(prop), function()
+        if Controller.destroyed or fullBrightWriting then return end
+        local current = Lighting[prop]
+        if fullBrightEnabled then
+            if current ~= forced then
+                originalLight[prop] = current
+                fullBrightWriting = true
+                pcall(function() Lighting[prop] = forced end)
+                fullBrightWriting = false
+            end
+        else
+            originalLight[prop] = current
+        end
+    end)
+end
+setFullBrightEnabled(true)
+addCleanup(function()
+    setFullBrightEnabled(false)
+end)
+
+-- =========================================================
+-- Painel dos grabbers embaixo do Machines Completed V3
+-- Isolado em escopo para evitar o limite Luau de variaveis locais.
+-- =========================================================
+local grabberPanelEnabled = true
+local setGrabberPanelEnabled = nil
+local rescanGrabberPanel = nil
+do
+local RunService = game:GetService("RunService")
+
+local grabberPanelGui = nil
+local grabberPanelHolder = nil
+local grabberTrackers = setmetatable({}, { __mode = "k" })
+local grabberPendingMonsters = setmetatable({}, { __mode = "k" })
+local grabberBoundCurrentRooms = setmetatable({}, { __mode = "k" })
+local grabberBoundRooms = setmetatable({}, { __mode = "k" })
+local grabberBoundMonsterFolders = setmetatable({}, { __mode = "k" })
+local grabberCards = setmetatable({}, { __mode = "k" })
+
+local GRABBER_PANEL_GUI_NAME = "__DWGrabberPanelBelowMachinesV3"
+local GRABBER_OLD_GUI_NAMES = {
+	"__DWGrabberSidePanel",
+	"__DWGrabberPanelBelowMachines",
+	"__DWGrabberPanelBelowMachinesV3",
+}
+
+local GRABBER_OLD_BILLBOARD_NAMES = {
+	"__RareGrabCooldownBillboardUltraLight",
+	"__RareGrabCooldownBillboard",
+	"__RareGrabCooldownBillboardConfiavelV6",
+}
+
+local GRABBER_CONFIG = {
+	ScrapsMonster = {
+		displayName = "SCRAPS",
+		cooldown = 12,
+		readyText = "GRAB READY",
+		activeText = "GRABBING",
+		windupTimeout = 2.5,
+		order = 1,
+		monsterColor = Color3.fromRGB(255, 135, 135),
+		keywords = { "windup", "grab", "rangedgrab", "scraps", "hand" },
+	},
+
+	GoobMonster = {
+		displayName = "GOOB",
+		cooldown = 10,
+		readyText = "GRAB READY",
+		activeText = "GRABBING",
+		windupTimeout = 2.0,
+		order = 2,
+		monsterColor = Color3.fromRGB(120, 190, 255),
+		keywords = { "windup", "grab", "rangedgrab", "goob", "hand" },
+	},
+
+	GigiMonster = {
+		displayName = "GIGI",
+		cooldown = 10,
+		readyText = "STEAL READY",
+		activeText = "STEALING",
+		windupTimeout = 2.0,
+		order = 3,
+		monsterColor = Color3.fromRGB(205, 145, 255),
+		keywords = { "windup", "steal", "grab", "gigi" },
+	},
+}
+
+local GRABBER_COLORS = {
+	CARD_BG = Color3.fromRGB(22, 22, 26),
+	CARD_STROKE = Color3.fromRGB(125, 125, 135),
+	TITLE = Color3.fromRGB(255, 255, 255),
+	TEXT = Color3.fromRGB(255, 255, 255),
+
+	READY = Color3.fromRGB(130, 225, 150),
+	WINDUP = Color3.fromRGB(240, 215, 105),
+	ACTIVE = Color3.fromRGB(200, 135, 255),
+	COOLDOWN = Color3.fromRGB(130, 195, 255),
+}
+
+local GRABBER_CARD_W = 225
+local GRABBER_CARD_H = 58
+local GRABBER_CARD_PAD = 8
+
+local function grabberLower(value)
+	return string.lower(tostring(value or ""))
+end
+
+local function grabberNormalizeAnimationId(animationId)
+	return tostring(animationId or ""):match("%d+") or ""
+end
+
+local function grabberTextHasAny(value, words)
+	local text = grabberLower(value)
+	for _, word in ipairs(words or {}) do
+		if text:find(grabberLower(word), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function grabberIsInsideCurrentRoom(object)
+	local currentRoom = Workspace:FindFirstChild("CurrentRoom")
+	return currentRoom ~= nil and object ~= nil and object:IsDescendantOf(currentRoom)
+end
+
+local function isGrabberMonster(object)
+	return object
+		and object:IsA("Model")
+		and object.Parent
+		and object.Parent.Name == "Monsters"
+		and GRABBER_CONFIG[object.Name] ~= nil
+		and grabberIsInsideCurrentRoom(object)
+end
+
+local function removeOldGrabberBillboards(monster)
+	if not monster then
+		return
+	end
+
+	for _, name in ipairs(GRABBER_OLD_BILLBOARD_NAMES) do
+		local old = monster:FindFirstChild(name, true)
+		if old then
+			pcall(function()
+				old:Destroy()
+			end)
+		end
+	end
+end
+
+local function destroyOldGrabberPanelGuis()
+	for _, guiName in ipairs(GRABBER_OLD_GUI_NAMES) do
+		local old = PlayerGui:FindFirstChild(guiName)
+		if old and old ~= grabberPanelGui then
+			pcall(function()
+				old:Destroy()
+			end)
+		end
+	end
+end
+
+local function findMachinesCompletedGui()
+	local best = nil
+	local bestScore = -math.huge
+	local camera = Workspace.CurrentCamera
+	local screenX = camera and camera.ViewportSize.X or 1440
+	local scanned = 0
+	local MAX_SCAN = 280
+
+	local function checkObject(object)
+		if scanned >= MAX_SCAN then
+			return
+		end
+
+		scanned += 1
+
+		if object:IsA("TextLabel") or object:IsA("TextButton") then
+			local text = grabberLower(object.Text)
+
+			if object.Visible
+				and text:find("machine", 1, true)
+				and (text:find("complete", 1, true) or text:find("completed", 1, true)) then
+
+				local full = grabberLower(object:GetFullName())
+				local position = object.AbsolutePosition
+				local size = object.AbsoluteSize
+				local centerX = position.X + size.X * 0.5
+
+				local score = 0
+				if full:find("objective", 1, true) then score += 20 end
+				if full:find("machine", 1, true) then score += 15 end
+				if full:find("complete", 1, true) then score += 15 end
+
+				score -= math.abs(centerX - screenX * 0.5) / 50
+				score -= position.Y / 80
+
+				if score > bestScore then
+					bestScore = score
+					best = object
+				end
+			end
+		end
+	end
+
+	-- Sem PlayerGui:GetDescendants() completo.
+	-- Procura só PlayerGui -> filhos -> netos -> bisnetos, com limite.
+	for _, a in ipairs(PlayerGui:GetChildren()) do
+		checkObject(a)
+		if scanned >= MAX_SCAN then break end
+
+		for _, b in ipairs(a:GetChildren()) do
+			checkObject(b)
+			if scanned >= MAX_SCAN then break end
+
+			for _, c in ipairs(b:GetChildren()) do
+				checkObject(c)
+				if scanned >= MAX_SCAN then break end
+
+				for _, d in ipairs(c:GetChildren()) do
+					checkObject(d)
+					if scanned >= MAX_SCAN then break end
+				end
+			end
+		end
+	end
+
+	return best
+end
+
+local function repositionGrabberPanel()
+	if not grabberPanelHolder then
+		return
+	end
+
+	local label = findMachinesCompletedGui()
+	local camera = Workspace.CurrentCamera
+	local screenSize = camera and camera.ViewportSize or Vector2.new(1440, 900)
+
+	if label then
+		local position = label.AbsolutePosition
+		local size = label.AbsoluteSize
+
+		grabberPanelHolder.AnchorPoint = Vector2.new(0.5, 0)
+		grabberPanelHolder.Position = UDim2.fromOffset(position.X + size.X * 0.5, position.Y + size.Y + 12)
+	else
+		grabberPanelHolder.AnchorPoint = Vector2.new(0.5, 0)
+		grabberPanelHolder.Position = UDim2.fromOffset(screenSize.X * 0.5, 72)
+	end
+end
+
+local function updateGrabberPanelSize()
+	if not grabberPanelHolder then
+		return
+	end
+
+	local count = 0
+	for _, card in pairs(grabberCards) do
+		if card and card.Parent then
+			count += 1
+		end
+	end
+
+	if count <= 0 then
+		grabberPanelHolder.Size = UDim2.fromOffset(GRABBER_CARD_W, GRABBER_CARD_H)
+	else
+		grabberPanelHolder.Size = UDim2.fromOffset(
+			(GRABBER_CARD_W * count) + (GRABBER_CARD_PAD * math.max(0, count - 1)),
+			GRABBER_CARD_H
+		)
+	end
+
+	repositionGrabberPanel()
+end
+
+local function destroyGrabberPanelGui()
+	if grabberPanelGui then
+		pcall(function()
+			grabberPanelGui:Destroy()
+		end)
+	end
+
+	grabberPanelGui = nil
+	grabberPanelHolder = nil
+end
+
+local function makeGrabberPanelGui()
+	destroyOldGrabberPanelGuis()
+	destroyGrabberPanelGui()
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = GRABBER_PANEL_GUI_NAME
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = false
+	gui.DisplayOrder = 100000
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Enabled = grabberPanelEnabled
+	gui.Parent = PlayerGui
+
+	local holder = Instance.new("Frame")
+	holder.Name = "Holder"
+	holder.BackgroundTransparency = 1
+	holder.Size = UDim2.fromOffset(GRABBER_CARD_W, GRABBER_CARD_H)
+	holder.Parent = gui
+
+	local layout = Instance.new("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, GRABBER_CARD_PAD)
+	layout.Parent = holder
+
+	grabberPanelGui = gui
+	grabberPanelHolder = holder
+
+	task.defer(repositionGrabberPanel)
+	task.delay(0.8, repositionGrabberPanel)
+end
+
+local function ensureGrabberPanelGui()
+	if not grabberPanelGui or not grabberPanelGui.Parent or not grabberPanelHolder then
+		makeGrabberPanelGui()
+	end
+end
+
+setGrabberPanelEnabled = function(enabled)
+	grabberPanelEnabled = enabled
+	ensureGrabberPanelGui()
+	grabberPanelGui.Enabled = grabberPanelEnabled
+	panelRefresh()
+	print("[Grabber Panel] " .. (grabberPanelEnabled and "ON" or "OFF"))
+end
+
+local function makeGrabberCard(monster, config)
+	ensureGrabberPanelGui()
+
+	local card = Instance.new("Frame")
+	card.Name = "Card_" .. config.displayName
+	card.Size = UDim2.fromOffset(GRABBER_CARD_W, GRABBER_CARD_H)
+	card.BackgroundColor3 = GRABBER_COLORS.CARD_BG
+	card.BackgroundTransparency = 0.12
+	card.BorderSizePixel = 0
+	card.LayoutOrder = config.order or 999
+	card.Parent = grabberPanelHolder
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 9)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Name = "Stroke"
+	stroke.Thickness = 1
+	stroke.Color = GRABBER_COLORS.CARD_STROKE
+	stroke.Transparency = 0.20
+	stroke.Parent = card
+
+	local monsterPill = Instance.new("Frame")
+	monsterPill.Name = "MonsterColor"
+	monsterPill.Size = UDim2.fromOffset(10, GRABBER_CARD_H - 12)
+	monsterPill.Position = UDim2.fromOffset(6, 6)
+	monsterPill.BackgroundColor3 = config.monsterColor or GRABBER_COLORS.READY
+	monsterPill.BackgroundTransparency = 0.03
+	monsterPill.BorderSizePixel = 0
+	monsterPill.Parent = card
+
+	local monsterPillCorner = Instance.new("UICorner")
+	monsterPillCorner.CornerRadius = UDim.new(1, 0)
+	monsterPillCorner.Parent = monsterPill
+
+	local stateDot = Instance.new("Frame")
+	stateDot.Name = "StateDot"
+	stateDot.Size = UDim2.fromOffset(13, 13)
+	stateDot.Position = UDim2.new(1, -22, 0, 9)
+	stateDot.BackgroundColor3 = GRABBER_COLORS.READY
+	stateDot.BorderSizePixel = 0
+	stateDot.Parent = card
+
+	local dotCorner = Instance.new("UICorner")
+	dotCorner.CornerRadius = UDim.new(1, 0)
+	dotCorner.Parent = stateDot
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "Name"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.fromOffset(24, 5)
+	nameLabel.Size = UDim2.new(1, -52, 0, 21)
+	nameLabel.Font = Enum.Font.GothamBlack
+	nameLabel.TextSize = 15
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.TextColor3 = config.monsterColor or GRABBER_COLORS.TITLE
+	nameLabel.TextStrokeTransparency = 0.68
+	nameLabel.Text = config.displayName
+	nameLabel.Parent = card
+
+	local stateLabel = Instance.new("TextLabel")
+	stateLabel.Name = "State"
+	stateLabel.BackgroundTransparency = 1
+	stateLabel.Position = UDim2.fromOffset(24, 27)
+	stateLabel.Size = UDim2.new(1, -34, 0, 24)
+	stateLabel.Font = Enum.Font.GothamBold
+	stateLabel.TextSize = 17
+	stateLabel.TextXAlignment = Enum.TextXAlignment.Left
+	stateLabel.TextColor3 = GRABBER_COLORS.TEXT
+	stateLabel.TextStrokeTransparency = 0.66
+	stateLabel.Text = config.readyText
+	stateLabel.Parent = card
+
+	grabberCards[monster] = card
+	updateGrabberPanelSize()
+
+	return {
+		card = card,
+		stroke = stroke,
+		monsterPill = monsterPill,
+		stateDot = stateDot,
+		nameLabel = nameLabel,
+		stateLabel = stateLabel,
+	}
+end
+
+local function applyGrabberVisual(tracker, textValue, stateColor)
+	if not tracker
+		or tracker.destroyed
+		or not tracker.visual
+		or not tracker.visual.card
+		or not tracker.visual.card.Parent then
+		return
+	end
+
+	tracker.visual.stateLabel.Text = textValue
+	tracker.visual.stateLabel.TextColor3 = GRABBER_COLORS.TEXT
+
+	if tracker.visual.stateDot then
+		tracker.visual.stateDot.BackgroundColor3 = stateColor
+	end
+end
+
+local function trackerHasGrabberActiveSource(tracker)
+	if not tracker then
+		return false
+	end
+
+	for valueObject in pairs(tracker.activeValues) do
+		if valueObject
+			and valueObject.Parent
+			and valueObject:IsA("BoolValue")
+			and valueObject.Value == true then
+			return true
+		end
+	end
+
+	for attrName, wasActive in pairs(tracker.attrWasActive) do
+		if wasActive and tracker.monster:GetAttribute(attrName) == true then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function setGrabberState(tracker, newState)
+	if not tracker or tracker.destroyed then
+		return
+	end
+
+	local previousState = tracker.state
+
+	if (newState == "WINDUP" or newState == "ACTIVE")
+		and previousState == "COOLDOWN" then
+		return
+	end
+
+	tracker.state = newState
+
+	if newState == "READY" then
+		tracker.windupDeadline = nil
+		tracker.activeDeadline = nil
+		tracker.cooldownEndsAt = nil
+		applyGrabberVisual(tracker, tracker.config.readyText, GRABBER_COLORS.READY)
+
+	elseif newState == "WINDUP" then
+		tracker.windupDeadline = os.clock() + (tracker.config.windupTimeout or 2.0)
+		tracker.activeDeadline = nil
+		applyGrabberVisual(tracker, "WINDUP", GRABBER_COLORS.WINDUP)
+
+	elseif newState == "ACTIVE" then
+		tracker.windupDeadline = nil
+		tracker.activeDeadline = os.clock() + 1.35
+		applyGrabberVisual(tracker, tracker.config.activeText, GRABBER_COLORS.ACTIVE)
+
+	elseif newState == "COOLDOWN" then
+		tracker.windupDeadline = nil
+		tracker.activeDeadline = nil
+		tracker.cooldownEndsAt = os.clock() + tracker.config.cooldown
+		applyGrabberVisual(tracker, string.format("%.1fs", tracker.config.cooldown), GRABBER_COLORS.COOLDOWN)
+	end
+end
+
+local function startGrabberCooldown(tracker)
+	if not tracker or tracker.destroyed or tracker.state == "COOLDOWN" then
+		return
+	end
+
+	setGrabberState(tracker, "COOLDOWN")
+end
+
+local function buildGrabberAnimationMap(monster)
+	local animationMap = {}
+	local config = GRABBER_CONFIG[monster.Name]
+
+	for _, object in ipairs(monster:GetDescendants()) do
+		if object:IsA("Animation") then
+			local id = grabberNormalizeAnimationId(object.AnimationId)
+			local blob = grabberLower(tostring(object.Name or "") .. " " .. tostring(object.AnimationId or ""))
+
+			if id ~= "" and grabberTextHasAny(blob, config.keywords) then
+				animationMap[id] = "WINDUP"
+			end
+		end
+	end
+
+	return animationMap
+end
+
+local function connectGrabberTracker(tracker, signal, callback)
+	if Controller.destroyed or tracker.destroyed then
+		return nil
+	end
+
+	local connection = signal:Connect(callback)
+	table.insert(tracker.connections, connection)
+	return connection
+end
+
+local function bindGrabberBoolValue(tracker, valueObject)
+	if not valueObject
+		or not valueObject:IsA("BoolValue")
+		or tracker.boundValues[valueObject] then
+		return
+	end
+
+	local nameBlob = grabberLower(valueObject.Name)
+	local valid = nameBlob == "grabbing"
+		or nameBlob == "stealing"
+		or nameBlob == "usinggrab"
+		or nameBlob == "usingability"
+		or nameBlob == "attacking"
+		or nameBlob == "windup"
+		or nameBlob == "grabactive"
+		or nameBlob == "stealactive"
+
+	if not valid then
+		return
+	end
+
+	tracker.boundValues[valueObject] = true
+	tracker.activeValues[valueObject] = valueObject.Value == true
+
+	if valueObject.Value == true then
+		setGrabberState(tracker, "ACTIVE")
+	end
+
+	connectGrabberTracker(tracker, valueObject:GetPropertyChangedSignal("Value"), function()
+		if tracker.destroyed then
+			return
+		end
+
+		local isActive = valueObject.Value == true
+		local wasActive = tracker.activeValues[valueObject] == true
+		tracker.activeValues[valueObject] = isActive
+
+		if isActive then
+			setGrabberState(tracker, "ACTIVE")
+		elseif wasActive then
+			startGrabberCooldown(tracker)
+		end
+	end)
+end
+
+local function bindGrabberAttributes(tracker)
+	local monster = tracker.monster
+
+	for _, attrName in ipairs({
+		"Grabbing",
+		"Stealing",
+		"UsingGrab",
+		"UsingAbility",
+		"Attacking",
+		"Windup",
+		"GrabActive",
+		"StealActive",
+	}) do
+		tracker.attrWasActive[attrName] = monster:GetAttribute(attrName) == true
+
+		if tracker.attrWasActive[attrName] then
+			setGrabberState(tracker, "ACTIVE")
+		end
+
+		connectGrabberTracker(tracker, monster:GetAttributeChangedSignal(attrName), function()
+			if tracker.destroyed then
+				return
+			end
+
+			local isActive = monster:GetAttribute(attrName) == true
+			local wasActive = tracker.attrWasActive[attrName] == true
+			tracker.attrWasActive[attrName] = isActive
+
+			if isActive then
+				setGrabberState(tracker, "ACTIVE")
+			elseif wasActive then
+				startGrabberCooldown(tracker)
+			end
+		end)
+	end
+end
+
+local function bindGrabberAnimator(tracker, animator)
+	if not animator
+		or not animator:IsA("Animator")
+		or tracker.boundAnimators[animator] then
+		return
+	end
+
+	tracker.boundAnimators[animator] = true
+
+	connectGrabberTracker(tracker, animator.AnimationPlayed, function(track)
+		if tracker.destroyed then
+			return
+		end
+
+		local animation = track.Animation
+		local animationId = animation and grabberNormalizeAnimationId(animation.AnimationId) or ""
+		local blob = grabberLower(
+			tostring(track.Name or "")
+				.. " " .. tostring(animation and animation.Name or "")
+				.. " " .. tostring(animation and animation.AnimationId or "")
+		)
+
+		local classifiedState = tracker.animationMap[animationId]
+		if not classifiedState and grabberTextHasAny(blob, tracker.config.keywords) then
+			classifiedState = "WINDUP"
+		end
+
+		if classifiedState == "WINDUP" and tracker.state ~= "ACTIVE" and tracker.state ~= "COOLDOWN" then
+			setGrabberState(tracker, "WINDUP")
+		end
+	end)
+end
+
+local function bindGrabberChasing(tracker)
+	local monster = tracker.monster
+	local chasing = monster:FindFirstChild("Chasing")
+
+	if chasing and chasing:IsA("BoolValue") then
+		connectGrabberTracker(tracker, chasing:GetPropertyChangedSignal("Value"), function()
+			if tracker.destroyed then
+				return
+			end
+
+			if not chasing.Value
+				and tracker.state == "WINDUP"
+				and not trackerHasGrabberActiveSource(tracker) then
+				startGrabberCooldown(tracker)
+			end
+		end)
+	end
+end
+
+local function destroyGrabberTracker(tracker)
+	if not tracker or tracker.destroyed then
+		return
+	end
+
+	tracker.destroyed = true
+
+	for _, connection in ipairs(tracker.connections) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	table.clear(tracker.connections)
+
+	if tracker.visual and tracker.visual.card then
+		pcall(function()
+			tracker.visual.card:Destroy()
+		end)
+	end
+
+	grabberCards[tracker.monster] = nil
+	grabberTrackers[tracker.monster] = nil
+	updateGrabberPanelSize()
+end
+
+local function makeGrabberTracker(monster)
+	if Controller.destroyed
+		or not isGrabberMonster(monster)
+		or grabberTrackers[monster]
+		or grabberPendingMonsters[monster] then
+		return
+	end
+
+	grabberPendingMonsters[monster] = true
+
+	task.spawn(function()
+		if Controller.destroyed or not isGrabberMonster(monster) then
+			grabberPendingMonsters[monster] = nil
+			return
+		end
+
+		local config = GRABBER_CONFIG[monster.Name]
+		removeOldGrabberBillboards(monster)
+
+		local tracker = {
+			monster = monster,
+			config = config,
+			visual = makeGrabberCard(monster, config),
+			state = "READY",
+			destroyed = false,
+			connections = {},
+			windupDeadline = nil,
+			activeDeadline = nil,
+			cooldownEndsAt = nil,
+			boundAnimators = setmetatable({}, { __mode = "k" }),
+			boundValues = setmetatable({}, { __mode = "k" }),
+			activeValues = setmetatable({}, { __mode = "k" }),
+			attrWasActive = {},
+			animationMap = buildGrabberAnimationMap(monster),
+		}
+
+		grabberTrackers[monster] = tracker
+		grabberPendingMonsters[monster] = nil
+
+		setGrabberState(tracker, "READY")
+
+		for _, descendant in ipairs(monster:GetDescendants()) do
+			if descendant:IsA("Animator") then
+				bindGrabberAnimator(tracker, descendant)
+			elseif descendant:IsA("BoolValue") then
+				bindGrabberBoolValue(tracker, descendant)
+			end
+		end
+
+		bindGrabberAttributes(tracker)
+		bindGrabberChasing(tracker)
+
+		connectGrabberTracker(tracker, monster.DescendantAdded, function(object)
+			if tracker.destroyed then
+				return
+			end
+
+			if object:IsA("Animator") then
+				bindGrabberAnimator(tracker, object)
+			elseif object:IsA("Animation") then
+				local id = grabberNormalizeAnimationId(object.AnimationId)
+				local blob = grabberLower(tostring(object.Name or "") .. " " .. tostring(object.AnimationId or ""))
+
+				if id ~= "" and grabberTextHasAny(blob, tracker.config.keywords) then
+					tracker.animationMap[id] = "WINDUP"
+				end
+			elseif object:IsA("BoolValue") then
+				bindGrabberBoolValue(tracker, object)
+			end
+
+			local objectName = grabberLower(object.Name)
+			if objectName:find("windup", 1, true)
+				or objectName:find("grabsound", 1, true)
+				or objectName:find("rangedwindupsound", 1, true) then
+				if tracker.state ~= "ACTIVE" and tracker.state ~= "COOLDOWN" then
+					setGrabberState(tracker, "WINDUP")
+				end
+			end
+		end)
+
+		connectGrabberTracker(tracker, monster.AncestryChanged, function()
+			if tracker.destroyed then
+				return
+			end
+
+			if not monster.Parent or not grabberIsInsideCurrentRoom(monster) then
+				destroyGrabberTracker(tracker)
+			end
+		end)
+
+		print(string.format("[Grabber Panel] %s detectado — cooldown %ds", config.displayName, config.cooldown))
+	end)
+end
+
+local function scanGrabberMonsterFolder(folder)
+	if Controller.destroyed or not folder or not folder.Parent then
+		return
+	end
+
+	for _, monster in ipairs(folder:GetChildren()) do
+		if monster:IsA("Model") and GRABBER_CONFIG[monster.Name] then
+			makeGrabberTracker(monster)
+		end
+	end
+
+	updateGrabberPanelSize()
+end
+
+local function bindGrabberMonsterFolder(folder)
+	if Controller.destroyed
+		or not folder
+		or not folder.Parent
+		or grabberBoundMonsterFolders[folder] then
+		return
+	end
+
+	grabberBoundMonsterFolders[folder] = true
+
+	addConn(folder.ChildAdded, function(monster)
+		if monster:IsA("Model") and GRABBER_CONFIG[monster.Name] then
+			task.defer(function()
+				makeGrabberTracker(monster)
+			end)
+		end
+	end)
+
+	scanGrabberMonsterFolder(folder)
+
+	task.delay(0.75, function()
+		scanGrabberMonsterFolder(folder)
+	end)
+
+	task.delay(2.0, function()
+		scanGrabberMonsterFolder(folder)
+	end)
+end
+
+local function bindRoomForGrabberPanel(room)
+	if Controller.destroyed
+		or not room
+		or not (room:IsA("Model") or room:IsA("Folder"))
+		or grabberBoundRooms[room] then
+		return
+	end
+
+	grabberBoundRooms[room] = true
+
+	addConn(room.ChildAdded, function(child)
+		if child.Name == "Monsters" then
+			bindGrabberMonsterFolder(child)
+		end
+	end)
+
+	local monsters = room:FindFirstChild("Monsters")
+	if monsters then
+		bindGrabberMonsterFolder(monsters)
+	end
+end
+
+local function bindCurrentRoomForGrabberPanel(currentRoom)
+	if Controller.destroyed
+		or not currentRoom
+		or grabberBoundCurrentRooms[currentRoom] then
+		return
+	end
+
+	grabberBoundCurrentRooms[currentRoom] = true
+
+	addConn(currentRoom.ChildAdded, function(room)
+		if room:IsA("Model") or room:IsA("Folder") then
+			task.delay(0.10, function()
+				if room and room.Parent then
+					bindRoomForGrabberPanel(room)
+					repositionGrabberPanel()
+				end
+			end)
+		end
+	end)
+
+	for _, room in ipairs(currentRoom:GetChildren()) do
+		if room:IsA("Model") or room:IsA("Folder") then
+			bindRoomForGrabberPanel(room)
+		end
+	end
+
+	repositionGrabberPanel()
+end
+
+rescanGrabberPanel = function()
+	local currentRoom = Workspace:FindFirstChild("CurrentRoom")
+	if currentRoom then
+		bindCurrentRoomForGrabberPanel(currentRoom)
+	end
+
+	repositionGrabberPanel()
+	updateGrabberPanelSize()
+end
+
+makeGrabberPanelGui()
+rescanGrabberPanel()
+
+addConn(Workspace.ChildAdded, function(child)
+	if child.Name == "CurrentRoom" then
+		task.delay(0.30, function()
+			if child and child.Parent then
+				bindCurrentRoomForGrabberPanel(child)
+				repositionGrabberPanel()
+			end
+		end)
+	end
+end)
+
+if Workspace.CurrentCamera then
+	addConn(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
+		task.defer(repositionGrabberPanel)
+	end)
+end
+
+local grabberHeartbeatAccumulator = 0
+addConn(RunService.Heartbeat, function(deltaTime)
+	if Controller.destroyed then
+		return
+	end
+
+	grabberHeartbeatAccumulator += deltaTime
+	if grabberHeartbeatAccumulator < 0.20 then
+		return
+	end
+	grabberHeartbeatAccumulator = 0
+
+	local now = os.clock()
+
+	for monster, tracker in pairs(grabberTrackers) do
+		if not tracker or tracker.destroyed or not monster.Parent then
+			if tracker then
+				destroyGrabberTracker(tracker)
+			end
+
+		elseif tracker.state == "WINDUP"
+			and tracker.windupDeadline
+			and now >= tracker.windupDeadline then
+
+			if trackerHasGrabberActiveSource(tracker) then
+				setGrabberState(tracker, "ACTIVE")
+			else
+				startGrabberCooldown(tracker)
+			end
+
+		elseif tracker.state == "ACTIVE"
+			and tracker.activeDeadline
+			and now >= tracker.activeDeadline
+			and not trackerHasGrabberActiveSource(tracker) then
+
+			startGrabberCooldown(tracker)
+
+		elseif tracker.state == "COOLDOWN" then
+			local remaining = (tracker.cooldownEndsAt or 0) - now
+
+			if remaining <= 0 then
+				setGrabberState(tracker, "READY")
+			else
+				applyGrabberVisual(tracker, string.format("%.1fs", remaining), GRABBER_COLORS.COOLDOWN)
+			end
+		end
+	end
+end)
+
+addCleanup(function()
+	for _, tracker in pairs(grabberTrackers) do
+		destroyGrabberTracker(tracker)
+	end
+
+	destroyGrabberPanelGui()
+end)
+end -- escopo do modulo Grabber
+
+-- =========================================================
+-- DW V17 | UI MIDNIGHT / AZUL-GELO / TRES ABAS
+-- Sem teclas para ligar/desligar funcoes; apenas painel.
+-- Mini quadrado: clique abre, arrastar e soltar nao abre.
+-- =========================================================
+local PANEL_W = 350
+local PANEL_H = 468
+local PANEL_MINI_SIZE = 44
+local PANEL_NAME = "__DWV14PainelUnificado" -- mesma chave visual, evita duplicar V14/V15
+local panelGui = nil
+local panelFrame = nil
+local panelMiniButton = nil
+local panelMinimized = false
+local panelButtons = {}
+local panelStatusLabel = nil
+
+local UI = {
+    window = Color3.fromRGB(9, 15, 27),
+    header = Color3.fromRGB(13, 23, 40),
+    row = Color3.fromRGB(19, 32, 52),
+    rowHover = Color3.fromRGB(25, 42, 66),
+    line = Color3.fromRGB(40, 62, 88),
+    text = Color3.fromRGB(240, 247, 255),
+    subtext = Color3.fromRGB(141, 166, 193),
+    accent = Color3.fromRGB(82, 188, 249),
+    accentBack = Color3.fromRGB(18, 55, 83),
+    selected = Color3.fromRGB(22, 63, 91),
+    green = Color3.fromRGB(104, 237, 186),
+    greenBack = Color3.fromRGB(17, 75, 62),
+    offBack = Color3.fromRGB(43, 57, 77),
+    yellow = Color3.fromRGB(242, 207, 105),
+}
+
+local function round(parent, px)
+    local u = Instance.new("UICorner")
+    u.CornerRadius = UDim.new(0, px)
+    u.Parent = parent
+    return u
+end
+
+local function stroke(parent, color, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color or UI.line
+    s.Thickness = thickness or 1
+    s.Parent = parent
+    return s
+end
+
+local function textLabel(parent, value, font, size, color)
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.BorderSizePixel = 0
+    t.Text = value
+    t.TextColor3 = color or UI.text
+    t.Font = font or Enum.Font.Gotham
+    t.TextSize = size or 12
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Parent = parent
+    return t
+end
+
+local function clampPanelPosition(position, w, h)
+    local camera = Workspace.CurrentCamera
+    local view = camera and camera.ViewportSize or Vector2.new(1280, 720)
+    return UDim2.fromOffset(
+        math.clamp(position.X.Offset, 0, math.max(0, view.X - w - 4)),
+        math.clamp(position.Y.Offset, 0, math.max(0, view.Y - h - 4))
+    )
+end
+
+local function setMainPanelMinimized(value)
+    panelMinimized = value == true
+    if not panelFrame or not panelMiniButton then return end
+    if panelMinimized then
+        panelMiniButton.Position = clampPanelPosition(panelFrame.Position, PANEL_MINI_SIZE, PANEL_MINI_SIZE)
+        panelFrame.Visible = false
+        panelMiniButton.Visible = true
+    else
+        panelFrame.Position = clampPanelPosition(panelMiniButton.Position, PANEL_W, PANEL_H)
+        panelMiniButton.Visible = false
+        panelFrame.Visible = true
+    end
+end
+
+setMainPanelVisible = function(visible)
+    if panelGui and panelGui.Parent then
+        panelGui.Enabled = visible == true
+    end
+end
+
+local function addSection(parent, name)
+    local t = textLabel(parent, string.upper(name), Enum.Font.GothamBold, 10, UI.subtext)
+    t.Name = "Section"
+    t.Size = UDim2.new(1, 0, 0, 19)
+    t.LayoutOrder = #parent:GetChildren()
+    t.TextYAlignment = Enum.TextYAlignment.Bottom
+    return t
+end
+
+local function addToggle(parent, name, getter, setter)
+    local btn = Instance.new("TextButton")
+    btn.Name = "Option"
+    btn.Size = UDim2.new(1, 0, 0, 38)
+    btn.BackgroundColor3 = UI.row
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Text = ""
+    btn.Parent = parent
+    btn.LayoutOrder = #parent:GetChildren()
+    round(btn, 9)
+    local outline = stroke(btn, UI.line)
+    outline.Transparency = 0.58
+    local marker = Instance.new("Frame")
+    marker.Name = "StateMarker"
+    marker.BorderSizePixel = 0
+    marker.Position = UDim2.fromOffset(2, 10)
+    marker.Size = UDim2.fromOffset(3, 18)
+    marker.BackgroundColor3 = UI.offBack
+    marker.Parent = btn
+    round(marker, 2)
+
+    local label = textLabel(btn, name, Enum.Font.GothamMedium, 12, UI.text)
+    label.Position = UDim2.fromOffset(15, 0)
+    label.Size = UDim2.new(1, -103, 1, 0)
+
+    local state = textLabel(btn, "OFF", Enum.Font.GothamBold, 10, UI.subtext)
+    state.Name = "State"
+    state.BackgroundTransparency = 0
+    state.BackgroundColor3 = UI.offBack
+    state.TextXAlignment = Enum.TextXAlignment.Center
+    state.Position = UDim2.new(1, -64, 0.5, -12)
+    state.Size = UDim2.fromOffset(52, 24)
+    round(state, 8)
+
+    table.insert(panelButtons, {getter = getter, state = state, marker = marker})
+    addConn(btn.MouseEnter, function() btn.BackgroundColor3 = UI.rowHover end)
+    addConn(btn.MouseLeave, function() btn.BackgroundColor3 = UI.row end)
+    addConn(btn.MouseButton1Click, function()
+        if Controller.destroyed then return end
+        local ok, value = pcall(getter)
+        if ok then
+            setter(not value)
+            panelRefresh()
+        end
+    end)
+end
+
+local function addAction(parent, name, callback)
+    local btn = Instance.new("TextButton")
+    btn.Name = "Action"
+    btn.Size = UDim2.new(1, 0, 0, 38)
+    btn.BackgroundColor3 = UI.row
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Text = ""
+    btn.Parent = parent
+    btn.LayoutOrder = #parent:GetChildren()
+    round(btn, 9)
+    local outline = stroke(btn, UI.line)
+    outline.Transparency = 0.58
+
+    local label = textLabel(btn, name, Enum.Font.GothamMedium, 12, UI.text)
+    label.Position = UDim2.fromOffset(15, 0)
+    label.Size = UDim2.new(1, -50, 1, 0)
+
+    local arrow = textLabel(btn, "›", Enum.Font.GothamBold, 20, UI.accent)
+    arrow.Position = UDim2.new(1, -24, 0, 0)
+    arrow.Size = UDim2.fromOffset(14, 38)
+    arrow.TextXAlignment = Enum.TextXAlignment.Center
+
+    addConn(btn.MouseEnter, function() btn.BackgroundColor3 = UI.rowHover end)
+    addConn(btn.MouseLeave, function() btn.BackgroundColor3 = UI.row end)
+    addConn(btn.MouseButton1Click, function()
+        if Controller.destroyed then return end
+        callback()
+        panelRefresh()
+    end)
+end
+
+local function refreshMainPanel()
+    if Controller.destroyed then return end
+    for _, entry in ipairs(panelButtons) do
+        if entry.state and entry.state.Parent then
+            local ok, value = pcall(entry.getter)
+            local on = ok and value == true
+            entry.state.Text = on and "ON" or "OFF"
+            entry.state.BackgroundColor3 = on and UI.greenBack or UI.offBack
+            entry.state.TextColor3 = on and UI.green or UI.subtext
+            if entry.marker then
+                entry.marker.BackgroundColor3 = on and UI.green or UI.offBack
+            end
+        end
+    end
+    if panelStatusLabel and panelStatusLabel.Parent then
+        panelStatusLabel.Text = (bassieMacroEnabled and "ATIVO" or "DESLIGADO")
+            .. "    /    " .. bassieGetMode().name
+            .. "    x" .. string.format("%.2f", bassieTimingScale)
+        panelStatusLabel.TextColor3 = bassieMacroEnabled and UI.green or UI.subtext
+    end
+end
+
+local function makeUnifiedPanel()
+    local old = PlayerGui:FindFirstChild(PANEL_NAME)
+    if old then old:Destroy() end
+    panelButtons = {}
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = PANEL_NAME
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = false
+    gui.DisplayOrder = 100001
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = PlayerGui
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Window"
+    frame.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+    frame.Position = UDim2.fromOffset(25, 100)
+    frame.BackgroundColor3 = UI.window
+    frame.BorderSizePixel = 0
+    frame.Active = true
+    frame.ClipsDescendants = true
+    frame.Parent = gui
+    round(frame, 14)
+    local windowStroke = stroke(frame, UI.line)
+    windowStroke.Thickness = 1.2
+
+    local top = Instance.new("Frame")
+    top.Name = "DragBar"
+    top.Size = UDim2.new(1, 0, 0, 64)
+    top.BackgroundColor3 = UI.header
+    top.BorderSizePixel = 0
+    top.Active = true
+    top.Parent = frame
+
+    -- Monograma limpo, sem gradiente e sem efeitos exagerados.
+    local logo = Instance.new("Frame")
+    logo.Name = "Logo"
+    logo.Size = UDim2.fromOffset(36, 36)
+    logo.Position = UDim2.fromOffset(14, 13)
+    logo.BackgroundColor3 = UI.accentBack
+    logo.BorderSizePixel = 0
+    logo.Parent = top
+    round(logo, 10)
+    local logoStroke = stroke(logo, UI.accent)
+    logoStroke.Transparency = 0.42
+    local logoText = textLabel(logo, "DW", Enum.Font.GothamBold, 13, UI.text)
+    logoText.Size = UDim2.fromScale(1, 1)
+    logoText.TextXAlignment = Enum.TextXAlignment.Center
+    logoText.TextYAlignment = Enum.TextYAlignment.Center
+
+    local title = textLabel(top, "DW  /  TOOLS", Enum.Font.GothamBold, 14, UI.text)
+    title.Position = UDim2.fromOffset(61, 12)
+    title.Size = UDim2.fromOffset(222, 21)
+
+    local subtitle = textLabel(top, "VICK + BASSIE    •    V17", Enum.Font.GothamMedium, 10, UI.subtext)
+    subtitle.Position = UDim2.fromOffset(61, 34)
+    subtitle.Size = UDim2.fromOffset(223, 15)
+
+    local minBtn = Instance.new("TextButton")
+    minBtn.Name = "Minimize"
+    minBtn.Size = UDim2.fromOffset(30, 29)
+    minBtn.Position = UDim2.new(1, -45, 0, 17)
+    minBtn.BackgroundColor3 = UI.row
+    minBtn.BorderSizePixel = 0
+    minBtn.Text = "−"
+    minBtn.TextColor3 = UI.text
+    minBtn.TextSize = 19
+    minBtn.Font = Enum.Font.Gotham
+    minBtn.Parent = top
+    round(minBtn, 9)
+
+    local separator = Instance.new("Frame")
+    separator.Size = UDim2.new(1, 0, 0, 1)
+    separator.Position = UDim2.new(0, 0, 1, -1)
+    separator.BorderSizePixel = 0
+    separator.BackgroundColor3 = UI.line
+    separator.Parent = top
+
+    local tabbar = Instance.new("Frame")
+    tabbar.Name = "Tabs"
+    tabbar.BackgroundTransparency = 1
+    tabbar.Position = UDim2.fromOffset(13, 74)
+    tabbar.Size = UDim2.new(1, -26, 0, 36)
+    tabbar.Parent = frame
+
+    local tabLayout = Instance.new("UIListLayout")
+    tabLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tabLayout.Padding = UDim.new(0, 5)
+    tabLayout.Parent = tabbar
+
+    local content = Instance.new("Frame")
+    content.Name = "Content"
+    content.BackgroundTransparency = 1
+    content.Position = UDim2.fromOffset(13, 120)
+    content.Size = UDim2.new(1, -26, 1, -132)
+    content.Parent = frame
+
+    local pages = {}
+    local tabs = {}
+
+    local function makeTab(text, id)
+        local btn = Instance.new("TextButton")
+        btn.Name = "Tab_" .. id
+        btn.Size = UDim2.new(1/3, -4, 1, 0)
+        btn.BackgroundColor3 = UI.row
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = true
+        btn.Text = text
+        btn.TextSize = 12
+        btn.Font = Enum.Font.GothamMedium
+        btn.TextColor3 = UI.subtext
+        btn.Parent = tabbar
+        btn.LayoutOrder = #tabbar:GetChildren()
+        round(btn, 9)
+        tabs[id] = btn
+
+        local page = Instance.new("Frame")
+        page.Name = "Page_" .. id
+        page.BackgroundTransparency = 1
+        page.Size = UDim2.fromScale(1, 1)
+        page.Visible = false
+        page.Parent = content
+        pages[id] = page
+
+        local list = Instance.new("UIListLayout")
+        list.Padding = UDim.new(0, 6)
+        list.SortOrder = Enum.SortOrder.LayoutOrder
+        list.Parent = page
+
+        addConn(btn.MouseButton1Click, function()
+            for key, p in pairs(pages) do
+                p.Visible = key == id
+                tabs[key].BackgroundColor3 = key == id and UI.selected or UI.row
+                tabs[key].TextColor3 = key == id and UI.accent or UI.subtext
+            end
+        end)
+        return page
+    end
+
+    local espPage = makeTab("ESP", "ESP")
+    local generalPage = makeTab("GERAL", "GERAL")
+    local bassiePage = makeTab("BASSIE", "BASSIE")
+
+    addSection(espPage, "Visuais")
+    addToggle(espPage, "Twisteds", function() return twistedEspEnabled end, setTwistedEspEnabled)
+    addToggle(espPage, "Jogadores", function() return playerEspEnabled end, setPlayerEspEnabled)
+    addToggle(espPage, "Nomes / distancia / HP", function() return playerEspShowInfo end, function() togglePlayerEspInfo() end)
+    addToggle(espPage, "TeamCheck", function() return playerEspTeamCheck end, function() togglePlayerEspTeamCheck() end)
+    addToggle(espPage, "Geradores", function() return generatorEspEnabled end, setGeneratorEspEnabled)
+    addToggle(espPage, "Itens de cura", function() return healEspEnabled end, setHealEspEnabled)
+
+    -- Item ESP sempre ligado, sem ON/OFF (como pedido).
+    local itemRow = Instance.new("Frame")
+    itemRow.Name = "ItemsAlwaysOn"
+    itemRow.Size = UDim2.new(1, 0, 0, 38)
+    itemRow.BackgroundColor3 = UI.row
+    itemRow.BorderSizePixel = 0
+    itemRow.Parent = espPage
+    itemRow.LayoutOrder = #espPage:GetChildren()
+    round(itemRow, 9)
+    local itemBorder = stroke(itemRow, UI.line)
+    itemBorder.Transparency = 0.58
+    local itemText = textLabel(itemRow, "Itens (amarelo)", Enum.Font.GothamMedium, 12, UI.text)
+    itemText.Position = UDim2.fromOffset(15, 0)
+    itemText.Size = UDim2.new(1, -92, 1, 0)
+    local always = textLabel(itemRow, "SEMPRE", Enum.Font.GothamBold, 9, UI.yellow)
+    always.Position = UDim2.new(1, -72, 0.5, -11)
+    always.Size = UDim2.fromOffset(61, 22)
+    always.TextXAlignment = Enum.TextXAlignment.Center
+    always.BackgroundTransparency = 0
+    always.BackgroundColor3 = Color3.fromRGB(66, 52, 24)
+    round(always, 8)
+
+    addSection(generalPage, "Controles")
+    addToggle(generalPage, "FullBright", function() return fullBrightEnabled end, setFullBrightEnabled)
+    addToggle(generalPage, "Auto Skill Check", function() return skillEnabled end, setSkillEnabled)
+    addToggle(generalPage, "Painel dos Grabbers", function() return grabberPanelEnabled end, setGrabberPanelEnabled)
+    addToggle(generalPage, "Bloquear Tape / Capsule", function() return blockTapeCapsuleEnabled end, setBlockTapeCapsuleEnabled)
+    addAction(generalPage, "Reposicionar Grabbers", rescanGrabberPanel)
+    local hint = textLabel(generalPage, "Controles somente pelos botoes acima", Enum.Font.Gotham, 10, UI.subtext)
+    hint.Size = UDim2.new(1, 0, 0, 26)
+    hint.LayoutOrder = #generalPage:GetChildren()
+
+    addSection(bassiePage, "Macro")
+    local statusBox = Instance.new("Frame")
+    statusBox.Name = "BassieStatus"
+    statusBox.Size = UDim2.new(1, 0, 0, 45)
+    statusBox.BorderSizePixel = 0
+    statusBox.BackgroundColor3 = UI.row
+    statusBox.Parent = bassiePage
+    statusBox.LayoutOrder = #bassiePage:GetChildren()
+    round(statusBox, 6)
+    local statusTitle = textLabel(statusBox, "STATUS", Enum.Font.GothamBold, 9, UI.subtext)
+    statusTitle.Position = UDim2.fromOffset(11, 4)
+    statusTitle.Size = UDim2.new(1, -22, 0, 15)
+    local status = textLabel(statusBox, "DESLIGADO", Enum.Font.GothamBold, 11, UI.subtext)
+    status.Position = UDim2.fromOffset(11, 20)
+    status.Size = UDim2.new(1, -22, 0, 19)
+    panelStatusLabel = status
+
+    addToggle(bassiePage, "Bassie Macro", function() return bassieMacroEnabled end, setBassieMacroEnabled)
+    addAction(bassiePage, "Trocar modo (Normal / Super / Mega / Ultra)", function()
+        setBassieMode((bassieModeIndex % #BASSIE_MODES) + 1)
+    end)
+    addAction(bassiePage, "Timing +  /  mais lento", function() adjustBassieTiming(0.08) end)
+    addAction(bassiePage, "Timing -  /  mais rapido", function() adjustBassieTiming(-0.08) end)
+    addAction(bassiePage, "Executar 1 ciclo", function() task.spawn(bassieDoCycle) end)
+    local macroHint = textLabel(bassiePage, "O macro executa F > 1 > E automaticamente", Enum.Font.Gotham, 10, UI.subtext)
+    macroHint.Size = UDim2.new(1, 0, 0, 26)
+    macroHint.LayoutOrder = #bassiePage:GetChildren()
+
+    -- Aba inicial.
+    tabs.ESP.BackgroundColor3 = UI.selected
+    tabs.ESP.TextColor3 = UI.accent
+    pages.ESP.Visible = true
+
+    -- Mini quadrado compacto, drag seguro e clique sem movimento.
+    local mini = Instance.new("TextButton")
+    mini.Name = "DW_MiniSquare"
+    mini.Size = UDim2.fromOffset(PANEL_MINI_SIZE, PANEL_MINI_SIZE)
+    mini.Position = frame.Position
+    mini.BackgroundColor3 = UI.accentBack
+    mini.BorderSizePixel = 0
+    mini.AutoButtonColor = false
+    mini.Text = "DW"
+    mini.TextColor3 = UI.text
+    mini.Font = Enum.Font.GothamBold
+    mini.TextSize = 13
+    mini.Visible = false
+    mini.Active = true
+    mini.Parent = gui
+    round(mini, 13)
+    local miniBorder = stroke(mini, UI.accent)
+    miniBorder.Transparency = 0.33
+    local miniIndicator = Instance.new("Frame")
+    miniIndicator.Size = UDim2.fromOffset(16, 2)
+    miniIndicator.Position = UDim2.new(0.5, -8, 1, -6)
+    miniIndicator.BorderSizePixel = 0
+    miniIndicator.BackgroundColor3 = UI.accent
+    miniIndicator.Parent = mini
+    round(miniIndicator, 1)
+
+    panelGui = gui
+    panelFrame = frame
+    panelMiniButton = mini
+
+    addConn(minBtn.MouseButton1Click, function()
+        setMainPanelMinimized(true)
+    end)
+
+    -- Gestos: para abrir o mini, precisa apertar E SOLTAR sem arrastar.
+    -- NAO usamos MouseButton1Click no mini: ele pode disparar apos drag.
+    local dragTarget = nil
+    local activeTouch = nil
+    local dragKind = nil
+    local dragStart = nil
+    local initialPosition = nil
+    local maxTravel = 0
+    local DRAG_THRESHOLD = 7
+
+    local function beginDrag(target, input)
+        local kind = input.UserInputType
+        if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+        if dragTarget then return end
+        dragTarget = target
+        dragKind = kind
+        activeTouch = kind == Enum.UserInputType.Touch and input or nil
+        dragStart = Vector2.new(input.Position.X, input.Position.Y)
+        initialPosition = target.Position
+        maxTravel = 0
+    end
+
+    addConn(top.InputBegan, function(input)
+        -- Nao arrastar quando apertar minimizar.
+        local p = input.Position
+        local x, y = minBtn.AbsolutePosition.X, minBtn.AbsolutePosition.Y
+        local w, h = minBtn.AbsoluteSize.X, minBtn.AbsoluteSize.Y
+        if p.X >= x - 4 and p.X <= x + w + 4
+            and p.Y >= y - 4 and p.Y <= y + h + 4 then return end
+        beginDrag(frame, input)
+    end)
+    addConn(mini.InputBegan, function(input)
+        beginDrag(mini, input)
+    end)
+
+    local function getDisplacement(pos)
+        return Vector2.new(pos.X - dragStart.X, pos.Y - dragStart.Y)
+    end
+
+    addConn(UserInputService.InputChanged, function(input)
+        if not dragTarget or not dragStart or not initialPosition then return end
+        if dragKind == Enum.UserInputType.Touch then
+            if input ~= activeTouch then return end
+        elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then
+            return
+        end
+        local displacement = getDisplacement(input.Position)
+        maxTravel = math.max(maxTravel, displacement.Magnitude)
+        if maxTravel < DRAG_THRESHOLD then return end
+        local pos = UDim2.fromOffset(
+            initialPosition.X.Offset + displacement.X,
+            initialPosition.Y.Offset + displacement.Y
+        )
+        if dragTarget == frame then
+            frame.Position = clampPanelPosition(pos, PANEL_W, PANEL_H)
+        else
+            mini.Position = clampPanelPosition(pos, PANEL_MINI_SIZE, PANEL_MINI_SIZE)
+        end
+    end)
+
+    addConn(UserInputService.InputEnded, function(input)
+        if not dragTarget or not dragStart then return end
+        if dragKind == Enum.UserInputType.Touch then
+            if input ~= activeTouch then return end
+        elseif input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+        local releasedMini = dragTarget == mini
+        -- Checagem adicional no release, para movimento sem InputChanged.
+        local ok, releasePosition = pcall(function() return input.Position end)
+        if ok and releasePosition then
+            maxTravel = math.max(maxTravel, getDisplacement(releasePosition).Magnitude)
+        end
+        local wasClick = maxTravel < DRAG_THRESHOLD
+        dragTarget, activeTouch, dragKind, dragStart, initialPosition = nil, nil, nil, nil, nil
+        maxTravel = 0
+        if releasedMini and wasClick and not Controller.destroyed then
+            setMainPanelMinimized(false)
+        end
+    end)
+
+    panelRefresh = refreshMainPanel
+    panelRefresh()
+    setMainPanelVisible(bassieGuiVisible)
+    addCleanup(function()
+        if gui and gui.Parent then gui:Destroy() end
+        panelGui = nil
+        panelFrame = nil
+        panelMiniButton = nil
+        panelStatusLabel = nil
+        table.clear(panelButtons)
+    end)
+end
+
+makeUnifiedPanel()
+
+-- =========================================================
+-- V17: nenhum atalho de teclado para toggle.
+-- Tudo e controlado pelo painel (incluindo modos e timing da Bassie).
+-- InputChanged/InputEnded acima sao usados SOMENTE para arrastar.
+-- =========================================================
+
+addConn(LocalPlayer.CharacterAdded, function()
+	task.wait(0.25)
+	updateBassieGui()
+end)
+
+print("================================================")
+print("[DW V17] VICK + BASSIE | MIDNIGHT UI carregado")
+print("Controles somente pela UI (sem atalhos para toggle)")
+print("Mini 44x44: clique abre / arrastar nao abre")
+print("ESP Itens: amarelo SEMPRE ON | Auto Skill OFF ao iniciar")
+print("ESP Monsters/Players/Generators | Heal | Grabbers | FullBright")
+print("Bassie Macro: modos e timing pelo painel")
+print("================================================")
