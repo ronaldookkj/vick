@@ -105,49 +105,6 @@ local function addGenerator(item)
     end
 end
 
--- ESP de itens incorporado ao script antigo, sem ON/OFF.
--- Aceita tanto Models/Parts diretos quanto itens dentro de pastas.
-local function addItemESP(item)
-    if S.destroyed or not item or not item.Parent then return end
-
-    local function isCapsule(node)
-        while node and node ~= CurrentRoom do
-            if string.find(string.lower(node.Name), "capsule", 1, true) then
-                return true
-            end
-            node = node.Parent
-        end
-        return false
-    end
-
-    if isCapsule(item) then return end
-
-    if item:IsA("Model") or item:IsA("BasePart") then
-        createHighlight(item, "ItemESP", 0.25)
-        return
-    end
-
-    -- Alguns itens aparecem dentro de Folder/Configuration.
-    -- Destaca cada modelo/parte superior sem duplicar o brilho das pecas internas.
-    for _, descendant in ipairs(item:GetDescendants()) do
-        if (descendant:IsA("Model") or descendant:IsA("BasePart"))
-            and not isCapsule(descendant) then
-            local ancestor = descendant.Parent
-            local insideRenderable = false
-            while ancestor and ancestor ~= item do
-                if ancestor:IsA("Model") or ancestor:IsA("BasePart") then
-                    insideRenderable = true
-                    break
-                end
-                ancestor = ancestor.Parent
-            end
-            if not insideRenderable then
-                createHighlight(descendant, "ItemESP", 0.25)
-            end
-        end
-    end
-end
-
 local function onAdded(item)
     if S.destroyed or not item or not item.Parent then return end
     local parentName = item.Parent.Name
@@ -155,7 +112,9 @@ local function onAdded(item)
     if parentName == "Generators" or item.Name == "Generator" then
         addGenerator(item)
     elseif parentName == "Items" then
-        addItemESP(item)
+        if not item.Name:find("Capsule") then
+            createHighlight(item, "ItemESP", 0.25)
+        end
     elseif parentName == "Monsters" then
         createHighlight(item, "MonsterESP", 0.68)
     end
@@ -193,21 +152,6 @@ local function bindFolder(folder)
     if boundFolders[folder] then return end
     boundFolders[folder] = true
     connect(folder.ChildAdded, onAdded)
-
-    if folder.Name == "Items" then
-        -- Captura itens cujas pecas aparecem depois do objeto principal.
-        connect(folder.DescendantAdded, function(descendant)
-            if S.destroyed then return end
-            local top = descendant
-            while top and top.Parent and top.Parent ~= folder do
-                top = top.Parent
-            end
-            if top and top.Parent == folder then
-                addItemESP(top)
-            end
-        end)
-    end
-
     for _, item in ipairs(folder:GetChildren()) do
         onAdded(item)
     end
@@ -344,7 +288,6 @@ local function bindPlayer(player)
 end
 
 local function toggleESP(name)
-    if name == "ItemESP" then return end -- Itens sempre ligados
     enabled[name] = not enabled[name]
     for h in pairs(tracked[name]) do
         if h and h.Parent then
@@ -426,6 +369,8 @@ connect(UIS.InputBegan, function(input, processed)
 
     if input.KeyCode == Enum.KeyCode.PageDown then
         toggleESP("MonsterESP")
+    elseif input.KeyCode == Enum.KeyCode.PageUp then
+        toggleESP("ItemESP")
     elseif input.KeyCode == Enum.KeyCode.Home then
         toggleESP("GeneratorESP")
     elseif input.KeyCode == Enum.KeyCode.Insert then
@@ -1262,7 +1207,7 @@ Controller:Connect(
 end
 
 print("VICK ESP + Auto Skill Check + Billboard raros carregado")
-print("Home: Maquinas | PageDown: Twisteds | Insert: Players | Itens: SEMPRE ON")
+print("Home: Maquinas | PageDown: Twisteds | Insert: Players | PageUp: Itens")
 print("Delete: Auto Skill Check supercomplete ON/OFF")
 print("Numpad 6: Billboard Scraps/Goob/Gigi ON/OFF")
 
@@ -1375,4 +1320,3 @@ end
 
 _G.FullBrightExecuted = true
 _G.FullBrightEnabled = not _G.FullBrightEnabled
-
